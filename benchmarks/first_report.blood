@@ -1,0 +1,60 @@
+namespace compare.report
+
+priv struct Series {
+    work: str
+    n: u64
+    first: bool
+    direct: u64
+    session: u64
+}
+
+priv fn read_series(data: str, mut samples: Vec<Series>) {
+    let lines = data.lines()
+    assert lines.len() == 433
+    assert lines[0] == "round,work,inline_first,calls,inline_ns,session_ns,inline_allocations,session_allocations,checksum"
+    let counts: Vec<u64> = [1, 4, 32]
+    let seen: Set<str> = Set.new()
+    for i in 1..lines.len() {
+        let cols = lines[i].split(",")
+        assert cols.len() == 9 && number(cols[0]) == (i-1)/18
+        assert number(cols[3]) == counts[(i-1)%3] && number(cols[8]) > 0
+        assert cols[2] == "true" || cols[2] == "false"
+        assert seen.insert("${cols[0]} ${cols[1]} ${cols[3]}")
+        let direct = number(cols[4])
+        let session = number(cols[5])
+        assert session > 0 && direct > 0
+        samples.push(Series { work: cols[1].replace("Work.", ""), n: number(cols[3]), first: cols[2]=="true", direct, session })
+    }
+}
+
+priv fn first_report(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let samples: Vec<Series> = []
+    let runs = args.len() - 1
+    assert runs > 0
+    for i in 1..args.len() { read_series(std.sys.Fs.read_text(args[i])?, mut samples) }
+    let report = "# First execution and reuse\n\n"
+    report.push("$runs processes with ${runs * 24} fresh database pairs per workload. Each cell shows median µs per call for inline SQL and the generated session, followed by median paired throughput. The counts are cumulative, including the first statement preparation. Database open, schema, fixtures, transaction setup and rollback are excluded. [Method](../README.md)\n\n")
+    report.push("| Workload | 1 call | 4 calls | 32 calls |\n| --- | ---: | ---: | ---: |\n")
+    for work in ["Scalar", "Lookup", "Page32", "Scan1024", "Update", "Insert"] {
+        report.push("| $work |")
+        for count in [1u64, 4, 32] {
+            let direct: Vec<u64> = []
+            let session: Vec<u64> = []
+            let ratios: Vec<u64> = []
+            let first = 0u64
+            for sample in samples {
+                if sample.work != work || sample.n != count { continue }
+                if sample.first { first += 1 }
+                direct.push(sample.direct)
+                session.push(sample.session)
+                ratios.push(sample.direct * 1_000_000 / sample.session)
+            }
+            assert direct.len() == runs*24 && first == runs*12
+            let a = decimal((median(direct) + 5*count) / (10*count))
+            let b = decimal((median(session) + 5*count) / (10*count))
+            report.push(" $a / $b · ${multiple(median(ratios))} |")
+        }
+        report.push("\n")
+    }
+    std.sys.Stdio.write_out(report)?
+}

@@ -1,0 +1,129 @@
+namespace study
+
+// Benchmark-only bridge from generated portable functions to Crypt's database.
+// The workload has fixed SQL, text bindings and non-null integer/text results.
+// Unsupported types, operations and unnamed statements fail the run.
+priv linear struct SystemStatement {
+    id: u64
+    text: str
+    stmt: sqlite.Stmt
+    columns: Vec<str>
+    integers: Vec<bool>
+}
+
+priv linear struct SystemStore {
+    db: sqlite.Db
+    cache: Vec<SystemStatement>
+}
+
+priv fn system_open(path: str) -> std.sync.Mutex<Option<SystemStore>> needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
+    let db = sqlite.Db.open(path, .ReadWrite { create: true })?
+    std.sync.Mutex.new<Option<SystemStore>>(.Some(SystemStore { db: move db, cache: Vec.new_linear<SystemStatement>() }))
+}
+
+priv fn system_close(move state: std.sync.Mutex<Option<SystemStore>>) needs { sqlite.SqliteSys } {
+    close_store(std.sync.Mutex.into_inner(move state))
+}
+
+priv fn close_store(move current: Option<SystemStore>) needs { sqlite.SqliteSys } {
+    if move current is .Some(store) {
+        let SystemStore { db, cache } = move store
+        for item in move cache {
+            let SystemStatement { stmt, .. } = move item
+            assert (try stmt.close()).is_ok()
+        }
+        assert (try db.close()).is_ok()
+    } else { assert false }
+}
+
+priv fn checkout(state: std.sync.Mutex<Option<SystemStore>>) -> SystemStore fails { sql.Error } {
+    let val = state.with({ mut slot => std.mem.replace(mut slot, Option<SystemStore>.None) })
+    let .Some(s) = move val else { fail sql.Error.Busy }
+    move s
+}
+
+priv fn checkin(state: std.sync.Mutex<Option<SystemStore>>, move store: SystemStore) needs { sqlite.SqliteSys } {
+    let pending = Option<SystemStore>.Some(move store)
+    state.with({ mut slot => std.mem.swap(mut slot, mut pending) })
+    if move pending is .Some(other) {
+        // An occupied slot signals an ownership bug. Never discard a live connection.
+        close_store(.Some(move other))
+        assert false
+    }
+}
+
+priv fn system_prepare(mut store: SystemStore, s: str, id: u64) -> u64
+    needs { sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    if id == 0 { fail sql.Error.Usage }
+    for i in 0..store.cache.len() {
+        if store.cache[i].id == id && store.cache[i].text == s { return i }
+    }
+    let st = store.db.prepare(s)?
+    let index = store.cache.len()
+    store.cache.push_linear(SystemStatement {
+        id, text: s.clone(), stmt: move st, columns: [], integers: [],
+    })
+    index
+}
+
+// The Crypt wrapper exposes column names on an active row only. Resolve
+// the workload's projections once, then use its checked getters on every row.
+priv fn describe(mut cached: SystemStatement) needs { sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    for i in 0..cached.stmt.col_count().to_u64() {
+        let name = cached.stmt.col_name(i.to_u32())?
+        cached.integers.push(match name {
+            "1" | "n" | "rid" => true,
+            "address" | "id" | "name" | "role" => false,
+            _ => fail sql.Error.Decode,
+        })
+        cached.columns.push(move name)
+    }
+}
+
+priv fn system_run(mut store: SystemStore, kind: sql.BatchKind, text: str, params: [sql.Val], id: u64)
+    -> sql.BatchOut needs { sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    let index = system_prepare(mut store, text, id)?
+    for i in 0..params.len() {
+        let .Text(value) = params[i] else { fail sql.Error.Usage }
+        store.cache[index].stmt.bind_text((i+1).to_u32(), value)?
+    }
+    if kind == .Exec {
+        assert !store.cache[index].stmt.step()?
+        store.cache[index].stmt.reset()?
+        return .Exec { changes: store.db.changes() }
+    }
+    let items: Vec<sql.Record> = []
+    while store.cache[index].stmt.step()? {
+        if store.cache[index].columns.is_empty() { describe(mut store.cache[index])? }
+        let vals: Vec<sql.Val> = Vec.with_capacity(store.cache[index].columns.len())
+        for col in 0..store.cache[index].columns.len() {
+            if store.cache[index].integers[col] { vals.push(.Int(store.cache[index].stmt.int(col.to_u32())?)) }
+            else { vals.push(.Text(store.cache[index].stmt.text(col.to_u32())?)) }
+        }
+        items.push(sql.Record { vals: move vals })
+    }
+    store.cache[index].stmt.reset()?
+    .Rows { rows: sql.Rows { columns: store.cache[index].columns.clone(), items: move items } }
+}
+
+priv layer CryptDb(path: str): sql.Db needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
+    let state: std.sync.Mutex<Option<SystemStore>> = system_open(path)?
+    defer system_close(move state)
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        if tx != .Auto { fail sql.Error.Usage }
+        let store = checkout(state)?
+        defer checkin(state, move store)
+        system_run(mut store, kind, s, params, stmt_id) catch {
+            sqlite.SqliteError { .. } => fail sql.Error.Internal, _ => ?
+        }
+    }
+    fn exec_script(s: str) fails { sql.Error } {
+        let store = checkout(state)?
+        defer checkin(state, move store)
+        store.db.exec(s) catch { _ => fail sql.Error.Internal }
+    }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Usage }
+    fn commit(_tx_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+    fn rollback(_tx_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+}

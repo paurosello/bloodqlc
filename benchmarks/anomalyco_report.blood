@@ -1,0 +1,149 @@
+namespace compare.report
+
+// This reader lives in the ordinary benchmark package. Rechecking the
+// measurements does not require the upstream repositories or system SQLite.
+priv const STUDY_HEADER: str = "storage,project,work,round,order,iterations,upstream_ns,session_ns,portable_ns,upstream_allocs,session_allocs,portable_allocs,upstream_checksum,session_checksum,portable_checksum"
+priv const STUDY_ROUNDS: u64 = 6
+
+priv struct Measurements {
+    ns: Vec<u64> = []
+    allocs: Vec<u64> = []
+    ratios: Vec<u64> = []
+    runs: Vec<u64> = []
+    wins: u64 = 0
+}
+
+priv struct Comparison {
+    project: str
+    work: str
+    n: u64 = 0
+    expected: Vec<u64> = []
+    routes: Vec<Measurements> = [Measurements {}, Measurements {}, Measurements {}]
+}
+
+priv fn comparisons() -> Vec<Comparison> {
+    let groups: Vec<Comparison> = []
+    for work in ["MailRead", "Revision", "AccountExists", "AccountAddress", "ThreadExists", "MessageRid",
+        "CustomName", "AccountBoxes", "Bump", "NextNumber", "LabelEdit", "CreateBatch"] {
+        groups.push(Comparison { project: "Crypt", work: work.clone() })
+    }
+    for work in ["Get", "Count", "All", "Active", "Completed", "Dashboard", "Toggle", "Lifecycle"] {
+        groups.push(Comparison { project: "TodoBackend", work: work.clone() })
+    }
+    groups
+}
+
+priv fn add_row(mut m: Measurements, current: u64, elapsed: u64, allocs: u64, n: u64) {
+    assert elapsed > 0 && current > 0 && n > 0
+    m.ns.push(elapsed * 1000 / n)
+    m.allocs.push(allocs * 1000 / n)
+    m.ratios.push(current * 1_000_000 / elapsed)
+    if current > elapsed { m.wins += 1 }
+    if m.ratios.len() % STUDY_ROUNDS == 0 {
+        let end = m.ratios.len()
+        m.runs.push(median(m.ratios.slice(end - STUDY_ROUNDS, end)))
+    }
+}
+
+priv fn parse_study(data: str, mut groups: Vec<Comparison>, storage: str) -> u64 {
+    let lines = data.lines()
+    assert lines.len() == 1 + groups.len() * STUDY_ROUNDS && lines[0] == STUDY_HEADER
+    let seen: Set<str> = Set.new()
+    let calls = 0u64
+    for i in 0..groups.len() {
+        let start = 1 + i * STUDY_ROUNDS
+        let head = lines[start].split(",")
+        let idx = 0u64
+        while idx < groups.len() && (head[1] != groups[idx].project || head[2] != groups[idx].work) { idx += 1 }
+        assert idx < groups.len() && seen.insert(head[2].clone())
+        let orders: Set<str> = Set.new()
+        for r in 0..STUDY_ROUNDS {
+            let f = lines[start+r].split(",")
+            assert f.len() == 15 && f[0] == storage && f[1] == head[1] && f[2] == head[2]
+            assert number(f[3]) == r + 1 && orders.insert(f[4].clone())
+            assert f[12] == f[13] && f[12] == f[14] && number(f[12]) != 1
+            // A reversed process must visit the same data in every workload.
+            if groups[idx].expected.len() == r { groups[idx].expected.push(number(f[12])) }
+            assert groups[idx].expected[r] == number(f[12])
+            let n = number(f[5])
+            if groups[idx].n == 0 { groups[idx].n = n }
+            assert n == groups[idx].n
+            for route in 0..3 {
+                add_row(mut groups[idx].routes[route], number(f[6]), number(f[6+route]), number(f[9+route]), n)
+            }
+            calls += 3*n
+        }
+        for order in ["USP", "PSU", "SPU", "UPS", "PUS", "SUP"] { assert orders.contains(order) }
+    }
+    calls
+}
+
+priv fn study_speed(ratio: u64) -> str { "${decimal((ratio + 5000) / 10000)}×" }
+
+priv fn study_summary(groups: Vec<Comparison>, project: str, runs: u64) -> str {
+    let lines = "\n## $project\n\n"
+    lines.push("| Workload | Upstream µs | Session µs | Session speedup | Portable µs | Portable speedup |\n")
+    lines.push("| --- | ---: | ---: | ---: | ---: | ---: |\n")
+    for group in groups {
+        if group.project != project { continue }
+        lines.push("| ${group.work} |")
+        for idx in 0..3 {
+            let m = group.routes[idx]
+            assert m.ns.len() == STUDY_ROUNDS * runs && m.runs.len() == runs
+            lines.push(" ${decimal((median(m.ns)+5000)/10000)} |")
+            if idx != 0 { lines.push(" ${study_speed(median(m.ratios))} |") }
+        }
+        lines.push("\n")
+    }
+    lines.push("\n| Workload | Iterations per round | Session range | Faster | Portable range | Faster | Blood allocations per iteration U / S / P |\n")
+    lines.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+    for group in groups {
+        if group.project != project { continue }
+        lines.push("| ${group.work} | ${group.n} |")
+        let counts: Vec<str> = []
+        for idx in 0..3 {
+            let m = group.routes[idx]
+            if idx != 0 {
+                let per_run = m.runs.clone()
+                per_run.sort()
+                lines.push(" ${study_speed(per_run[0])}–${study_speed(per_run[runs-1])} | ${m.wins}/${runs*STUDY_ROUNDS} |")
+            }
+            counts.push(decimal((median(m.allocs)+5)/10))
+        }
+        lines.push(" ${std.text.join(counts, " / ")} |\n")
+    }
+    lines
+}
+
+priv fn study_report(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    assert args.len() > 1
+    let groups = comparisons()
+    let runs = args.len() - 1
+    let storage = ""
+    let calls = 0u64
+    let unique: Set<u64> = Set.new()
+    for i in 1..args.len() {
+        let data = std.sys.Fs.read_text(args[i])?
+        assert unique.insert(std.hash.wyhash(data, 0))
+        if i == 1 { storage = data.lines()[1].split(",")[0].clone() }
+        assert storage == "file" || storage == "memory"
+        calls += parse_study(data, mut groups, storage)
+    }
+    let label = if storage == "file" { "File-backed" } else { "In-memory" }
+    let report = "# $label AnomalyCo benchmarks\n\n"
+    report.push("$runs release processes, ${runs*STUDY_ROUNDS} matched rounds per workload, $calls timed workload iterations across the three paths. All ${runs*STUDY_ROUNDS*groups.len()} triples matched. [Method and reproduction](../README.md)\n\n")
+    report.push("Times are median microseconds per iteration. Speedups are medians of the upstream time divided by the generated time within each round. Below 1× means slower. Ranges span the per-process median speedups. **Faster** counts the rounds that beat upstream. Allocations cover the Blood heap only and exclude native SQLite allocations.\n\n")
+    report.push("**U** runs upstream code. **S** runs a generated session (see the study configuration for the engine). **P** runs the generated portable functions on the upstream engine. CreateBatch includes one transaction per 32 labels and reports time per label.\n")
+    for project in ["Crypt", "TodoBackend"] { report.push(study_summary(groups, project, runs)) }
+    std.sys.Stdio.write_out(report)?
+}
+
+test "AnomalyCo report uses paired ratios and per-process medians" {
+    let series = Measurements {}
+    for value in [10u64, 20u64, 40u64, 10u64, 20u64, 40u64] {
+        add_row(mut series, 40, value, 0, 1)
+    }
+    assert series.wins == 4 && series.runs.len() == 1
+    assert study_speed(series.runs[0]) == "2.00×"
+    assert study_speed(750_000) == "0.75×"
+}

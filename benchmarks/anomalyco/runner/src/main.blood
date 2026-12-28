@@ -1,0 +1,60 @@
+namespace study
+
+// Each route owns a separate database. All use identical arguments in a round.
+priv const ROUNDS: u64 = 6
+
+@derive(Copy)
+priv struct Sample {
+    ns: u64 = 0
+    allocs: u64 = 0
+    checksum: u64 = 0
+}
+
+// Multiplication prevents periodic inputs from cancelling under repeated XOR.
+@inline @overflow(wrap)
+priv fn mix(h: u64, value: u64) -> u64 {
+    (h ^ value) * 1099511628211u64
+}
+
+@inline
+priv fn bit(v: bool) -> u64 { if v { 1 } else { 0 } }
+
+/// Only map a missing :one row to None. All other errors fail the run.
+priv fn optional_i64(move result: Result<i64, sql.Error>) -> Option<i64> fails { sql.Error } {
+    match move result {
+        .Ok(v) => .Some(move v),
+        .Err(.NotFound) => .None,
+        .Err(other) => { fail other },
+    }
+}
+
+priv fn db_path(root: str, file: str) -> str {
+    if root.is_empty() { ":memory:" } else { std.path.join(root, file) }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.Malformed, std.sys.IoError, sql.Error, sqlite.SqliteError } {
+    let args = std.os.args()
+    let reverse = args.contains("--reverse")
+    let smoke = args.contains("--smoke")
+    let schema = std.sys.Fs.read_text("schemas/crypt.sql")?
+    std.sys.Stdio.write_out("storage,project,work,round,order,iterations,upstream_ns,session_ns,portable_ns,upstream_allocs,session_allocs,portable_allocs,upstream_checksum,session_checksum,portable_checksum\n")?
+    provide { sqlite.SqliteSys } {
+        if args.contains("--files") {
+            let dir = std.r#test.TempDir.with_prefix("bloodqlc-study")?
+            defer { assert (try std.r#test.TempDir.close(move dir)).is_ok() }
+            study(schema, reverse, smoke, std.r#test.TempDir.path(dir))?
+        } else {
+            study(schema, reverse, smoke, "")?
+        }
+    }
+}
+
+priv fn study(schema: str, reverse: bool, smoke: bool, root: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sqlite.SqliteSys }
+    fails { std.sys.IoError, sql.Error, sqlite.SqliteError } {
+    if reverse { todo_study(reverse, smoke, root)? }
+    let path = db_path(root, "mail-portable.db")
+    provide { CryptDb(path) } { crypt_study(schema, reverse, smoke, root)? }
+    if !reverse { todo_study(reverse, smoke, root)? }
+}

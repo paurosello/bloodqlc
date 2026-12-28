@@ -1,0 +1,142 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="982" viewBox="0 0 1240 982" role="img" aria-labelledby="title description">
+<title id="title">BloodQLC throughput on AnomalyCo queries</title>
+<desc id="description">Comparison with upstream code for 12 Crypt and 8 TodoBackend workloads on file-backed and in-memory databases. The tables in the file and memory reports contain every measurement.</desc>
+<style>
+text { font-family: 'Helvetica Neue', Arial, sans-serif; font-size:14px; font-variant-numeric:tabular-nums }
+.heading { font-size:18px; font-weight:700 }
+.number { text-anchor:end; font-weight:600 }
+.s { fill:#006c71 } .p { fill:#a34411 }
+.session { stroke:#108789; stroke-width:3 } .portable { stroke:#cf6d2d; stroke-width:3 }
+.hit { fill:#dbeff2; fill-opacity:0 } .row:hover .hit { fill-opacity:0.72 }
+</style>
+<rect width="1240" height="982" fill="#ffffff"/>
+<g fill="#132f40">
+<text x="24" y="38" style="font-size:26px;font-weight:700">BloodQLC throughput on AnomalyCo queries</text>
+<text x="24" y="65" fill="#516577" style="font-size:16px">Relative to upstream code. At 1× throughput is unchanged. Farther right is faster.</text>
+<circle cx="850" cy="33" r="5" class="s"/><text x="862" y="38" class="s heading">Session</text>
+<path d="M985 27l6 6 -6 6 -6 -6Z" class="p"/><text x="997" y="38" class="p heading">Portable</text>
+<path d="M24 80H1216 M24 145H1216 M24 920H1216" stroke="#adbdc7"/>
+<text x="24" y="136" fill="#516577">Workload</text>
+<path d="M715 91V917" stroke="#dbe3e9"/>
+<text x='225' y='109' class='heading'>File-backed</text>
+<text x='599' y='136' class='s number'>Session</text><text x='692' y='136' class='p number'>Portable</text>
+<text x='225' y='136' text-anchor='middle' fill='#516577'>⅛×</text><path d='M225 145V601 M225 637V917' stroke='#dbe3e9'/>
+<text x='273' y='136' text-anchor='middle' fill='#516577'>¼×</text><path d='M273 145V601 M273 637V917' stroke='#dbe3e9'/>
+<text x='321' y='136' text-anchor='middle' fill='#516577'>½×</text><path d='M321 145V601 M321 637V917' stroke='#dbe3e9'/>
+<text x='369' y='136' text-anchor='middle' fill='#516577'>1×</text><path d='M369 145V601 M369 637V917' stroke='#526677'/>
+<text x='417' y='136' text-anchor='middle' fill='#516577'>2×</text><path d='M417 145V601 M417 637V917' stroke='#dbe3e9'/>
+<text x='465' y='136' text-anchor='middle' fill='#516577'>4×</text><path d='M465 145V601 M465 637V917' stroke='#dbe3e9'/>
+<text x='513' y='136' text-anchor='middle' fill='#516577'>8×</text><path d='M513 145V601 M513 637V917' stroke='#dbe3e9'/>
+<text x='745' y='109' class='heading'>In memory</text>
+<text x='1119' y='136' class='s number'>Session</text><text x='1212' y='136' class='p number'>Portable</text>
+<text x='745' y='136' text-anchor='middle' fill='#516577'>⅛×</text><path d='M745 145V601 M745 637V917' stroke='#dbe3e9'/>
+<text x='793' y='136' text-anchor='middle' fill='#516577'>¼×</text><path d='M793 145V601 M793 637V917' stroke='#dbe3e9'/>
+<text x='841' y='136' text-anchor='middle' fill='#516577'>½×</text><path d='M841 145V601 M841 637V917' stroke='#dbe3e9'/>
+<text x='889' y='136' text-anchor='middle' fill='#516577'>1×</text><path d='M889 145V601 M889 637V917' stroke='#526677'/>
+<text x='937' y='136' text-anchor='middle' fill='#516577'>2×</text><path d='M937 145V601 M937 637V917' stroke='#dbe3e9'/>
+<text x='985' y='136' text-anchor='middle' fill='#516577'>4×</text><path d='M985 145V601 M985 637V917' stroke='#dbe3e9'/>
+<text x='1033' y='136' text-anchor='middle' fill='#516577'>8×</text><path d='M1033 145V601 M1033 637V917' stroke='#dbe3e9'/>
+<rect x='24' y='145' width='1192' height='36' fill='#edf3f6'/><text x='36' y='169' class='heading'>Crypt</text>
+<g class='row'><title>Crypt · MailRead · upstream / session / portable in µs
+File 15.73 / 7.24 / 9.57
+Memory 7.16 / 2.64 / 2.62</title><rect class='hit' x='24' y='181' width='1192' height='35'/><text x='36' y='203'>Mail read</text><path d='M369 194H423' class='session'/><path d='M369 202H403' class='portable'/><circle cx='423' cy='194' r='4.5' class='s'/><path d='M403 197l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='203' class='s number'>2.17×</text><text x='692' y='203' class='p number'>1.64×</text>
+<path d='M889 194H958' class='session'/><path d='M889 202H959' class='portable'/><circle cx='958' cy='194' r='4.5' class='s'/><path d='M959 197l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='203' class='s number'>2.71×</text><text x='1212' y='203' class='p number'>2.74×</text>
+</g>
+<g class='row'><title>Crypt · Revision · upstream / session / portable in µs
+File 3.26 / 1.42 / 2.05
+Memory 1.34 / 0.36 / 0.48</title><rect class='hit' x='24' y='216' width='1192' height='35'/><text x='36' y='238'>Revision</text><path d='M369 229H427' class='session'/><path d='M369 237H401' class='portable'/><circle cx='427' cy='229' r='4.5' class='s'/><path d='M401 232l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='238' class='s number'>2.31×</text><text x='692' y='238' class='p number'>1.60×</text>
+<path d='M889 229H980' class='session'/><path d='M889 237H960' class='portable'/><circle cx='980' cy='229' r='4.5' class='s'/><path d='M960 232l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='238' class='s number'>3.72×</text><text x='1212' y='238' class='p number'>2.79×</text>
+</g>
+<g class='row'><title>Crypt · AccountExists · upstream / session / portable in µs
+File 3.11 / 1.54 / 2.13
+Memory 1.21 / 0.45 / 0.54</title><rect class='hit' x='24' y='251' width='1192' height='35'/><text x='36' y='273'>Account exists</text><path d='M369 264H418' class='session'/><path d='M369 272H395' class='portable'/><circle cx='418' cy='264' r='4.5' class='s'/><path d='M395 267l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='273' class='s number'>2.02×</text><text x='692' y='273' class='p number'>1.46×</text>
+<path d='M889 264H957' class='session'/><path d='M889 272H945' class='portable'/><circle cx='957' cy='264' r='4.5' class='s'/><path d='M945 267l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='273' class='s number'>2.67×</text><text x='1212' y='273' class='p number'>2.23×</text>
+</g>
+<g class='row'><title>Crypt · AccountAddress · upstream / session / portable in µs
+File 3.46 / 1.36 / 2.19
+Memory 1.52 / 0.19 / 0.60</title><rect class='hit' x='24' y='286' width='1192' height='35'/><text x='36' y='308'>Account address</text><path d='M369 299H434' class='session'/><path d='M369 307H401' class='portable'/><circle cx='434' cy='299' r='4.5' class='s'/><path d='M401 302l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='308' class='s number'>2.55×</text><text x='692' y='308' class='p number'>1.59×</text>
+<path d='M889 299H1032' class='session'/><path d='M889 307H953' class='portable'/><circle cx='1032' cy='299' r='4.5' class='s'/><path d='M953 302l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='308' class='s number'>7.92×</text><text x='1212' y='308' class='p number'>2.51×</text>
+</g>
+<g class='row'><title>Crypt · ThreadExists · upstream / session / portable in µs
+File 4.28 / 2.02 / 2.62
+Memory 1.99 / 0.92 / 0.74</title><rect class='hit' x='24' y='321' width='1192' height='35'/><text x='36' y='343'>Thread exists</text><path d='M369 334H421' class='session'/><path d='M369 342H403' class='portable'/><circle cx='421' cy='334' r='4.5' class='s'/><path d='M403 337l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='343' class='s number'>2.12×</text><text x='692' y='343' class='p number'>1.63×</text>
+<path d='M889 334H942' class='session'/><path d='M889 342H958' class='portable'/><circle cx='942' cy='334' r='4.5' class='s'/><path d='M958 337l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='343' class='s number'>2.16×</text><text x='1212' y='343' class='p number'>2.69×</text>
+</g>
+<g class='row'><title>Crypt · MessageRid · upstream / session / portable in µs
+File 4.28 / 2.18 / 2.66
+Memory 1.97 / 1.06 / 0.74</title><rect class='hit' x='24' y='356' width='1192' height='35'/><text x='36' y='378'>Message ID</text><path d='M369 369H416' class='session'/><path d='M369 377H402' class='portable'/><circle cx='416' cy='369' r='4.5' class='s'/><path d='M402 372l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='378' class='s number'>1.96×</text><text x='692' y='378' class='p number'>1.61×</text>
+<path d='M889 369H932' class='session'/><path d='M889 377H957' class='portable'/><circle cx='932' cy='369' r='4.5' class='s'/><path d='M957 372l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='378' class='s number'>1.86×</text><text x='1212' y='378' class='p number'>2.66×</text>
+</g>
+<g class='row'><title>Crypt · CustomName · upstream / session / portable in µs
+File 4.51 / 2.32 / 2.65
+Memory 2.20 / 1.19 / 0.69</title><rect class='hit' x='24' y='391' width='1192' height='35'/><text x='36' y='413'>Custom label name</text><path d='M369 404H415' class='session'/><path d='M369 412H406' class='portable'/><circle cx='415' cy='404' r='4.5' class='s'/><path d='M406 407l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='413' class='s number'>1.94×</text><text x='692' y='413' class='p number'>1.70×</text>
+<path d='M889 404H931' class='session'/><path d='M889 412H969' class='portable'/><circle cx='931' cy='404' r='4.5' class='s'/><path d='M969 407l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='413' class='s number'>1.85×</text><text x='1212' y='413' class='p number'>3.19×</text>
+</g>
+<g class='row'><title>Crypt · AccountBoxes · upstream / session / portable in µs
+File 14.39 / 14.82 / 12.12
+Memory 11.49 / 13.04 / 9.76</title><rect class='hit' x='24' y='426' width='1192' height='35'/><text x='36' y='448'>Ordered mailboxes</text><path d='M369 439H367' class='session'/><path d='M369 447H381' class='portable'/><circle cx='367' cy='439' r='4.5' class='s'/><path d='M381 442l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='448' class='s number'>0.97×</text><text x='692' y='448' class='p number'>1.19×</text>
+<path d='M889 439H880' class='session'/><path d='M889 447H900' class='portable'/><circle cx='880' cy='439' r='4.5' class='s'/><path d='M900 442l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='448' class='s number'>0.88×</text><text x='1212' y='448' class='p number'>1.18×</text>
+</g>
+<g class='row'><title>Crypt · Bump · upstream / session / portable in µs
+File 53.02 / 257.92 / 49.41
+Memory 3.49 / 4.49 / 1.38</title><rect class='hit' x='24' y='461' width='1192' height='35'/><text x='36' y='483'>Bump revision</text><path d='M369 474H262' class='session'/><path d='M369 482H374' class='portable'/><circle cx='262' cy='474' r='4.5' class='s'/><path d='M374 477l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='483' class='s number'>0.21×</text><text x='692' y='483' class='p number'>1.08×</text>
+<path d='M889 474H872' class='session'/><path d='M889 482H953' class='portable'/><circle cx='872' cy='474' r='4.5' class='s'/><path d='M953 477l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='483' class='s number'>0.79×</text><text x='1212' y='483' class='p number'>2.53×</text>
+</g>
+<g class='row'><title>Crypt · NextNumber · upstream / session / portable in µs
+File 54.47 / 237.58 / 48.67
+Memory 4.30 / 2.82 / 1.51</title><rect class='hit' x='24' y='496' width='1192' height='35'/><text x='36' y='518'>Next number</text><path d='M369 509H265' class='session'/><path d='M369 517H380' class='portable'/><circle cx='265' cy='509' r='4.5' class='s'/><path d='M380 512l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='518' class='s number'>0.22×</text><text x='692' y='518' class='p number'>1.17×</text>
+<path d='M889 509H919' class='session'/><path d='M889 517H962' class='portable'/><circle cx='919' cy='509' r='4.5' class='s'/><path d='M962 512l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='518' class='s number'>1.53×</text><text x='1212' y='518' class='p number'>2.85×</text>
+</g>
+<g class='row'><title>Crypt · LabelEdit · upstream / session / portable in µs
+File 71.24 / 281.11 / 59.63
+Memory 9.97 / 15.28 / 4.81</title><rect class='hit' x='24' y='531' width='1192' height='35'/><text x='36' y='553'>Edit label</text><path d='M369 544H274' class='session'/><path d='M369 552H381' class='portable'/><circle cx='274' cy='544' r='4.5' class='s'/><path d='M381 547l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='553' class='s number'>0.25×</text><text x='692' y='553' class='p number'>1.18×</text>
+<path d='M889 544H859' class='session'/><path d='M889 552H939' class='portable'/><circle cx='859' cy='544' r='4.5' class='s'/><path d='M939 547l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='553' class='s number'>0.65×</text><text x='1212' y='553' class='p number'>2.07×</text>
+</g>
+<g class='row'><title>Crypt · CreateBatch · upstream / session / portable in µs
+File 14.70 / 34.18 / 6.87
+Memory 10.46 / 10.51 / 3.54</title><rect class='hit' x='24' y='566' width='1192' height='35'/><text x='36' y='588'>Batch, per label</text><path d='M369 579H313' class='session'/><path d='M369 587H419' class='portable'/><circle cx='313' cy='579' r='4.5' class='s'/><path d='M419 582l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='588' class='s number'>0.45×</text><text x='692' y='588' class='p number'>2.07×</text>
+<path d='M889 579H889' class='session'/><path d='M889 587H964' class='portable'/><circle cx='889' cy='579' r='4.5' class='s'/><path d='M964 582l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='588' class='s number'>0.99×</text><text x='1212' y='588' class='p number'>2.96×</text>
+</g>
+<rect x='24' y='601' width='1192' height='36' fill='#edf3f6'/><text x='36' y='625' class='heading'>TodoBackend</text>
+<g class='row'><title>TodoBackend · Get · upstream / session / portable in µs
+File 4.53 / 1.49 / 4.12
+Memory 3.00 / 0.43 / 2.81</title><rect class='hit' x='24' y='637' width='1192' height='35'/><text x='36' y='659'>Get item</text><path d='M369 650H446' class='session'/><path d='M369 658H376' class='portable'/><circle cx='446' cy='650' r='4.5' class='s'/><path d='M376 653l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='659' class='s number'>3.04×</text><text x='692' y='659' class='p number'>1.10×</text>
+<path d='M889 650H1024' class='session'/><path d='M889 658H893' class='portable'/><circle cx='1024' cy='650' r='4.5' class='s'/><path d='M893 653l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='659' class='s number'>7.04×</text><text x='1212' y='659' class='p number'>1.07×</text>
+</g>
+<g class='row'><title>TodoBackend · Count · upstream / session / portable in µs
+File 13.23 / 10.01 / 12.82
+Memory 11.08 / 8.34 / 10.87</title><rect class='hit' x='24' y='672' width='1192' height='35'/><text x='36' y='694'>Count active</text><path d='M369 685H388' class='session'/><path d='M369 693H371' class='portable'/><circle cx='388' cy='685' r='4.5' class='s'/><path d='M371 688l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='694' class='s number'>1.32×</text><text x='692' y='694' class='p number'>1.03×</text>
+<path d='M889 685H908' class='session'/><path d='M889 693H890' class='portable'/><circle cx='908' cy='685' r='4.5' class='s'/><path d='M890 688l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='694' class='s number'>1.33×</text><text x='1212' y='694' class='p number'>1.02×</text>
+</g>
+<g class='row'><title>TodoBackend · All · upstream / session / portable in µs
+File 55.08 / 41.86 / 54.20
+Memory 52.93 / 40.02 / 52.69</title><rect class='hit' x='24' y='707' width='1192' height='35'/><text x='36' y='729'>All items</text><path d='M369 720H388' class='session'/><path d='M369 728H370' class='portable'/><circle cx='388' cy='720' r='4.5' class='s'/><path d='M370 723l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='729' class='s number'>1.31×</text><text x='692' y='729' class='p number'>1.01×</text>
+<path d='M889 720H908' class='session'/><path d='M889 728H889' class='portable'/><circle cx='908' cy='720' r='4.5' class='s'/><path d='M889 723l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='729' class='s number'>1.32×</text><text x='1212' y='729' class='p number'>1.00×</text>
+</g>
+<g class='row'><title>TodoBackend · Active · upstream / session / portable in µs
+File 44.28 / 33.80 / 43.20
+Memory 41.77 / 31.91 / 41.44</title><rect class='hit' x='24' y='742' width='1192' height='35'/><text x='36' y='764'>Active items</text><path d='M369 755H388' class='session'/><path d='M369 763H370' class='portable'/><circle cx='388' cy='755' r='4.5' class='s'/><path d='M370 758l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='764' class='s number'>1.31×</text><text x='692' y='764' class='p number'>1.02×</text>
+<path d='M889 755H908' class='session'/><path d='M889 763H890' class='portable'/><circle cx='908' cy='755' r='4.5' class='s'/><path d='M890 758l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='764' class='s number'>1.31×</text><text x='1212' y='764' class='p number'>1.01×</text>
+</g>
+<g class='row'><title>TodoBackend · Completed · upstream / session / portable in µs
+File 28.08 / 20.56 / 26.61
+Memory 25.05 / 18.81 / 24.72</title><rect class='hit' x='24' y='777' width='1192' height='35'/><text x='36' y='799'>Completed items</text><path d='M369 790H390' class='session'/><path d='M369 798H372' class='portable'/><circle cx='390' cy='790' r='4.5' class='s'/><path d='M372 793l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='799' class='s number'>1.35×</text><text x='692' y='799' class='p number'>1.05×</text>
+<path d='M889 790H909' class='session'/><path d='M889 798H890' class='portable'/><circle cx='909' cy='790' r='4.5' class='s'/><path d='M890 793l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='799' class='s number'>1.33×</text><text x='1212' y='799' class='p number'>1.01×</text>
+</g>
+<g class='row'><title>TodoBackend · Dashboard · upstream / session / portable in µs
+File 57.60 / 43.16 / 55.79
+Memory 52.50 / 39.50 / 51.85</title><rect class='hit' x='24' y='812' width='1192' height='35'/><text x='36' y='834'>Dashboard</text><path d='M369 825H389' class='session'/><path d='M369 833H371' class='portable'/><circle cx='389' cy='825' r='4.5' class='s'/><path d='M371 828l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='834' class='s number'>1.33×</text><text x='692' y='834' class='p number'>1.03×</text>
+<path d='M889 825H909' class='session'/><path d='M889 833H890' class='portable'/><circle cx='909' cy='825' r='4.5' class='s'/><path d='M890 828l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='834' class='s number'>1.33×</text><text x='1212' y='834' class='p number'>1.01×</text>
+</g>
+<g class='row'><title>TodoBackend · Toggle · upstream / session / portable in µs
+File 38.56 / 27.03 / 37.27
+Memory 19.50 / 11.30 / 18.88</title><rect class='hit' x='24' y='847' width='1192' height='35'/><text x='36' y='869'>Toggle item</text><path d='M369 860H393' class='session'/><path d='M369 868H371' class='portable'/><circle cx='393' cy='860' r='4.5' class='s'/><path d='M371 863l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='869' class='s number'>1.42×</text><text x='692' y='869' class='p number'>1.03×</text>
+<path d='M889 860H927' class='session'/><path d='M889 868H891' class='portable'/><circle cx='927' cy='860' r='4.5' class='s'/><path d='M891 863l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='869' class='s number'>1.72×</text><text x='1212' y='869' class='p number'>1.03×</text>
+</g>
+<g class='row'><title>TodoBackend · Lifecycle · upstream / session / portable in µs
+File 65.10 / 55.82 / 63.97
+Memory 22.09 / 9.51 / 21.12</title><rect class='hit' x='24' y='882' width='1192' height='35'/><text x='36' y='904'>Lifecycle</text><path d='M369 895H380' class='session'/><path d='M369 903H371' class='portable'/><circle cx='380' cy='895' r='4.5' class='s'/><path d='M371 898l5 5 -5 5 -5 -5Z' class='p'/><text x='599' y='904' class='s number'>1.17×</text><text x='692' y='904' class='p number'>1.02×</text>
+<path d='M889 895H947' class='session'/><path d='M889 903H892' class='portable'/><circle cx='947' cy='895' r='4.5' class='s'/><path d='M892 898l5 5 -5 5 -5 -5Z' class='p'/><text x='1119' y='904' class='s number'>2.32×</text><text x='1212' y='904' class='p number'>1.04×</text>
+</g>
+<text x='24' y='951' fill='#516577'>Median of 72 matched rounds per case. Each tick doubles throughput. Session uses Blood SQLite. Portable keeps the upstream engine.</text>
+</g></svg>

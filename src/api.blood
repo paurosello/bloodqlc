@@ -1,0 +1,81 @@
+namespace bloodqlc
+
+pub struct Diagnostic {
+    pub message: str
+}
+
+pub struct Options {
+    pub package_name: str = "db"
+    pub out: str = "db"
+    pub exact_names: bool = false
+    /// Assign stable statement IDs for fixed-shape portable queries.
+    pub prepare: bool = true
+    /// Generate a dedicated session when targeting SQLite.
+    pub sqlite_session: bool = true
+    /// Use the Crypt sqlite wrapper for fixed-shape SQLite sessions.
+    pub crypt_sqlite: bool = false
+    /// Include sql.Db free functions alongside a direct session.
+    pub portable: bool = false
+    pub export_queries: bool = false
+    pub omit_unused: bool = false
+    pub param_limit: u64 = 1
+    pub column_types: Map<str, str> = Map.new()
+    pub db_types: Map<str, str> = Map.new()
+    pub rename: Map<str, str> = Map.new()
+}
+
+priv fn session_enabled(engine: str, o: Options) -> bool {
+    engine == "sqlite" && o.sqlite_session
+}
+
+/// A named UTF-8 input. Paths are for diagnostics and source comments only.
+pub struct Source {
+    pub path: str
+    pub text: str
+}
+
+/// A generated Blood file with its path relative to the output directory.
+pub struct Output {
+    pub path: str
+    pub content: str
+}
+
+priv fn validate_engine(engine: str) fails { Diagnostic } {
+    if !among(engine, ["sqlite", "mysql", "postgresql"]) { fail problem("unknown SQL engine '$engine'") }
+}
+
+priv fn validate_namespace(pkg: str) fails { Diagnostic } {
+    if pkg.is_empty() { fail problem("empty Blood namespace") }
+    for part in pkg.split(".") {
+        if !valid_ident(part) || reserved(part) { fail problem("invalid Blood namespace '$pkg'") }
+    }
+}
+
+/// Compile an ordered set of schema migrations and annotated queries.
+/// No host filesystem, network or process capabilities are required.
+pub fn compile(engine: str, schema: Vec<Source>, queries: Vec<Source>, options: Options = Options {}) -> Vec<Output> fails { Diagnostic } {
+    validate_engine(engine)?
+    validate_namespace(options.package_name)?
+    let project = compile_sources(engine, schema, queries)?
+    generate(project.db, project.queries, options)?
+}
+
+priv fn problem(message: str) -> Diagnostic {
+    Diagnostic { message: message.clone() }
+}
+
+priv fn lower(s: str) -> str { std.text.ascii_lower_str(s) }
+
+priv fn valid_ident(s: str) -> bool {
+    if s.is_empty() || std.text.is_ascii_digit(s.byte(0)) { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c != '_' && !std.text.is_ascii_alnum(c) { return false }
+    }
+    true
+}
+
+priv fn among(s: str, words: [str]) -> bool {
+    for word in words { if word == s { return true } }
+    false
+}

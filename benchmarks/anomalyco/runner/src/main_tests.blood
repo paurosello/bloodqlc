@@ -1,0 +1,46 @@
+namespace study
+
+test "portable calls reuse Crypt statements, rebind text and preserve missing rows" {
+    provide { sqlite.SqliteSys, CryptDb(":memory:") } {
+        sql.exec_script("CREATE TABLE accounts(id TEXT PRIMARY KEY, address TEXT NOT NULL); INSERT INTO accounts VALUES ('a','first'),('b','second')")?
+        assert mail.account_address("a")? == "first"
+        assert mail.account_address("b")? == "second"
+        assert (try mail.account_address("absent")).err() == .Some(.NotFound)
+        assert mail.account_address("a")? == "first"
+    }
+}
+
+test "TodoBackend returns the same objects and write results after migration" {
+    provide { std.sys.Clock.Live, std.sys.Fs.Empty, sql.sqlite.Memory } {
+        let q = todos.SqliteQueries.open(":memory:")?
+        defer { assert todos.SqliteQueries.close(move q) }
+        let setup = todo_setup()
+        q.exec_script(setup)?
+        sql.exec_script(setup)?
+        verify_todos(mut q)?
+        for work in [TodoCase.Get, TodoCase.Count, TodoCase.All, TodoCase.Active, TodoCase.Completed, TodoCase.Toggle, TodoCase.Lifecycle, TodoCase.Dashboard] {
+            for i in 0..4 { assert original_todo(work, i)? == generated_todo(mut q, work, i)? }
+        }
+        verify_todos(mut q)?
+    }
+}
+
+test "production queries agree across all drivers and in either case order" {
+    provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("schemas/crypt.sql")?
+        provide { std.sys.Stdio.Capture, sqlite.SqliteSys } {
+            study(schema, false, true, "")?
+            study(schema, true, true, "")?
+        }
+    }
+}
+
+test "batch checksums distinguish repeated values even after 4096 calls" {
+    let a = 1u64
+    let b = 1u64
+    for i in 0..4096 {
+        a = mix(a, i ^ 1)
+        b = mix(b, i ^ 2)
+    }
+    assert a != 1 && b != 1 && a != b
+}

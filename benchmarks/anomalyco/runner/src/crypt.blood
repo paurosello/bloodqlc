@@ -1,0 +1,191 @@
+namespace study
+
+@derive(Copy, Eq, Show)
+priv enum MailCase {
+    Revision, AccountExists, AccountAddress, ThreadExists, MessageRid, CustomName, AccountBoxes,
+    Bump, NextNumber, LabelEdit, MailRead, CreateBatch,
+}
+
+priv fn migrated_thread(mut q: mail.SqliteQueries, k: Keys) -> bool needs { sqlite.SqliteSys } fails { sql.Error } {
+    let arg = mail.ThreadExistsParams { account: k.account.clone(), id: k.thread.clone() }
+    optional_i64(try q.thread_exists(arg))?.is_some()
+}
+
+priv fn migrated_message(mut q: mail.SqliteQueries, k: Keys) -> Option<i64> needs { sqlite.SqliteSys } fails { sql.Error } {
+    let arg = mail.MessageRidParams { account: k.account.clone(), id: k.message.clone() }
+    optional_i64(try q.message_rid(arg))?
+}
+
+priv fn migrated_name(mut q: mail.SqliteQueries, account: str, id: str) -> Option<str> needs { sqlite.SqliteSys } fails { sql.Error } {
+    let name = q.custom_name(mail.CustomNameParams { account: account.clone(), id: id.clone() }) catch {
+        sql.Error.NotFound => return .None, _ => ?
+    }
+    .Some(move name)
+}
+
+priv fn migrated_address(mut q: mail.SqliteQueries, id: str) -> str needs { sqlite.SqliteSys } fails { sql.Error } {
+    // Crypt returns the empty address for a missing account.
+    q.account_address(id) catch { sql.Error.NotFound => return "", _ => ? }
+}
+
+priv fn migrated_bump(mut q: mail.SqliteQueries) -> u64 needs { sqlite.SqliteSys } fails { sql.Error } {
+    q.bump()?
+    q.revision()?.to_u64()
+}
+
+priv fn migrated_next(mut q: mail.SqliteQueries, counter: str) -> i64 needs { sqlite.SqliteSys } fails { sql.Error } {
+    q.next_number(counter)?
+    q.counter(counter)?
+}
+
+priv fn box_hash(h: u64, id: str, name: str, role: str) -> u64 {
+    std.hash.wyhash(role, std.hash.wyhash(name, std.hash.wyhash(id, h)))
+}
+
+priv fn original_mail(mut db: sqlite.Db, work: MailCase, k: Keys) -> u64
+    needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {
+    match work {
+        .Revision => revision(mut db)?,
+        .AccountExists => bit(account_exists(mut db, k.account)?),
+        .AccountAddress => std.hash.wyhash(account_address(mut db, k.account)?, 0),
+        .ThreadExists => bit(thread_exists(mut db, k.account, k.thread)?),
+        .MessageRid => (message_rid(mut db, k.account, k.message)? ?? 0).to_u64(),
+        .CustomName => std.hash.wyhash(lb_custom_name(mut db, k.account, k.mailbox)? ?? "", 0),
+        .AccountBoxes => {
+            let rows = lb_account_boxes(mut db, k.account)?
+            let h = rows.len()
+            for row in rows { h = box_hash(h, row.id, row.name, row.role) }
+            h
+        }
+        .Bump => bump(mut db)?,
+        .NextNumber => next_number(mut db, "label")?.to_u64(),
+        .CreateBatch => {
+            let num = next_number(mut db, "label")?
+            let id = "${k.owner}:label:${num}"
+            lb_insert_box(mut db, id, k.owner, "Group $num")?
+            mix(bump(mut db)?, num.to_u64())
+        }
+        .LabelEdit => {
+            db.exec("BEGIN IMMEDIATE")?
+            lb_set_box_name(mut db, k.label, k.changed)?
+            let name = lb_custom_name(mut db, k.owner, k.label)? ?? ""
+            let v = bump(mut db)?
+            db.exec("COMMIT")?
+            std.hash.wyhash(name, v)
+        }
+        .MailRead => {
+            let v = revision(mut db)?
+            let addr = account_address(mut db, k.account)?
+            let live = thread_exists(mut db, k.account, k.thread)?
+            let id = message_rid(mut db, k.account, k.message)? ?? 0
+            std.hash.wyhash(addr, mix(mix(v, bit(live)), id.to_u64()))
+        }
+    }
+}
+
+priv fn generated_mail(mut q: mail.SqliteQueries, work: MailCase, k: Keys) -> u64
+    needs { sqlite.SqliteSys } fails { sql.Error } {
+    match work {
+        .Revision => q.revision()?.to_u64(),
+        .AccountExists => bit(optional_i64(try q.account_exists(k.account))?.is_some()),
+        .AccountAddress => std.hash.wyhash(migrated_address(mut q, k.account)?, 0),
+        .ThreadExists => bit(migrated_thread(mut q, k)?),
+        .MessageRid => (migrated_message(mut q, k)? ?? 0).to_u64(),
+        .CustomName => std.hash.wyhash(migrated_name(mut q, k.account, k.mailbox)? ?? "", 0),
+        .AccountBoxes => {
+            let rows = q.account_boxes(k.account)?
+            let h = rows.len()
+            for row in rows { h = box_hash(h, row.id, row.name, row.role) }
+            h
+        }
+        .Bump => migrated_bump(mut q)?,
+        .NextNumber => migrated_next(mut q, "label")?.to_u64(),
+        .CreateBatch => {
+            let num = migrated_next(mut q, "label")?
+            let id = "${k.owner}:label:${num}"
+            q.insert_box(mail.InsertBoxParams { id: move id, account: k.owner.clone(), name: "Group $num" })?
+            mix(migrated_bump(mut q)?, num.to_u64())
+        }
+        .LabelEdit => {
+            q.exec_script("BEGIN IMMEDIATE")?
+            q.set_box_name(mail.SetBoxNameParams { id: k.label.clone(), name: k.changed.clone() })?
+            let name = migrated_name(mut q, k.owner, k.label)? ?? ""
+            let v = migrated_bump(mut q)?
+            q.exec_script("COMMIT")?
+            std.hash.wyhash(name, v)
+        }
+        .MailRead => {
+            let v = q.revision()?.to_u64()
+            let addr = migrated_address(mut q, k.account)?
+            let live = migrated_thread(mut q, k)?
+            let id = migrated_message(mut q, k)? ?? 0
+            std.hash.wyhash(addr, mix(mix(v, bit(live)), id.to_u64()))
+        }
+    }
+}
+
+priv fn mail_sample(mut db: sqlite.Db, mut q: mail.SqliteQueries, keys: Vec<Keys>, work: MailCase, n: u64, offset: u64, route: Route)
+    -> Sample needs { sql.Db, sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    let h = 1u64
+    let before = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    if route == .Session {
+        if work == .CreateBatch { q.exec_script("BEGIN IMMEDIATE")? }
+        for i in 0..n { h = mix(h, generated_mail(mut q, work, keys[(i + offset) % INPUTS])? ^ i) }
+        if work == .CreateBatch { q.exec_script("COMMIT")? }
+    } else if route == .Portable {
+        if work == .CreateBatch { sql.exec_script("BEGIN IMMEDIATE")? }
+        for i in 0..n { h = mix(h, portable_mail(work, keys[(i + offset) % INPUTS])? ^ i) }
+        if work == .CreateBatch { sql.exec_script("COMMIT")? }
+    } else {
+        if work == .CreateBatch { db.exec("BEGIN IMMEDIATE")? }
+        for i in 0..n { h = mix(h, original_mail(mut db, work, keys[(i + offset) % INPUTS])? ^ i) }
+        if work == .CreateBatch { db.exec("COMMIT")? }
+    }
+    let ns = std.perf.now_ns() - start
+    Sample { ns, allocs: std.perf.heap_allocs() - before, checksum: h }
+}
+
+priv fn crypt_study(schema: str, reverse: bool, smoke: bool, root: str) needs { sql.Db, sqlite.SqliteSys, std.sys.Stdio }
+    fails { sqlite.SqliteError, sql.Error, std.sys.IoError } {
+    let files = !root.is_empty()
+    let db = sqlite.Db.open(db_path(root, "mail-upstream.db"), .ReadWrite { create: true })?
+    defer { assert (try db.close()).is_ok() }
+    let q = mail.SqliteQueries.open(db_path(root, "mail-session.db"))?
+    defer { assert mail.SqliteQueries.close(move q) }
+    if files { q.exec_script("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL")? }
+    let setup = mail_setup(schema)
+    db.exec(setup)?
+    q.exec_script(setup)?
+    sql.exec_script(setup)?
+    let keys = mail_keys()
+    verify_mail(mut db, mut q, keys)?
+    let cases: Vec<MailCase> = [.Revision, .AccountExists, .AccountAddress, .ThreadExists, .MessageRid,
+        .CustomName, .AccountBoxes, .Bump, .NextNumber, .LabelEdit, .MailRead, .CreateBatch]
+    for j in 0..cases.len() {
+        let work = cases[if reverse { cases.len()-j-1 } else { j }]
+        let n = if smoke { 8u64 } else { match work {
+            .CreateBatch => 32u64,
+            .LabelEdit | .Bump | .NextNumber if files => 24u64,
+            .AccountBoxes | .LabelEdit => 256u64,
+            .Bump | .NextNumber | .MailRead => 1024u64,
+            _ => 4096u64,
+        } }
+        let rounds = if smoke { 2u64 } else { ROUNDS }
+        for r in 0..=rounds {
+            let sequence = order(r, reverse)
+            let count = if r == 0 { std.num.min(n, 128u64) } else { n }
+            let samples = [Sample {}, Sample {}, Sample {}]
+            for p in 0..3 {
+                let route = route_at(sequence, p)
+                samples[slot(route)] = mail_sample(mut db, mut q, keys, work, count, 137*r, route)?
+            }
+            record_three(files, "Crypt", "$work".replace("MailCase.", ""), r, sequence, count, samples)?
+            if work == .CreateBatch { check_batch(mut db, mut q, count)? }
+        }
+        if work == .CreateBatch || work == .LabelEdit || work == .NextNumber || work == .Bump {
+            reset_mail(mut db, mut q, work)?
+        }
+    }
+    verify_mail(mut db, mut q, keys)?
+}

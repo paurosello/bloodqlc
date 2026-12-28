@@ -1,0 +1,43 @@
+namespace study
+
+// Six permutations put every route at every position twice and balance
+// the predecessors for each route. The untimed warmup is a separate pass.
+@derive(Copy, Eq)
+priv enum Route { Upstream, Session, Portable }
+
+priv fn order(r: u64, reverse: bool) -> str {
+    let orders = ["USP", "PSU", "SPU", "UPS", "PUS", "SUP"]
+    orders[(r + bit(reverse)) % orders.len()].clone()
+}
+
+priv fn route_at(sequence: str, position: u64) -> Route {
+    match sequence.byte(position) { 'U' => .Upstream, 'S' => .Session, _ => .Portable }
+}
+
+priv fn slot(route: Route) -> u64 {
+    match route { .Upstream => 0, .Session => 1, .Portable => 2 }
+}
+
+priv fn record_three(files: bool, project: str, work: str, round: u64, sequence: str, n: u64, samples: [Sample; 3])
+    needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let a = samples[0]
+    let b = samples[1]
+    let c = samples[2]
+    assert a.checksum == b.checksum && b.checksum == c.checksum
+    assert a.checksum != 1
+    assert a.ns > 0 && b.ns > 0 && c.ns > 0
+    if round != 0 {
+        let storage = if files { "file" } else { "memory" }
+        std.sys.Stdio.write_out("$storage,$project,$work,$round,$sequence,$n,${a.ns},${b.ns},${c.ns},${a.allocs},${b.allocs},${c.allocs},${a.checksum},${b.checksum},${c.checksum}\n")?
+    }
+}
+
+test "all three routes run twice per position" {
+    for reverse in [true, false] {
+        for position in 0..3 {
+            let counts = [0u64, 0u64, 0u64]
+            for r in 1..=ROUNDS { counts[slot(route_at(order(r, reverse), position))] += 1 }
+            assert counts == [2u64, 2u64, 2u64]
+        }
+    }
+}

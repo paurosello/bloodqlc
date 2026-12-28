@@ -1,0 +1,62 @@
+namespace compare
+
+test "packed SQLite owns values and resumes after overflow, empty results and rollback" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        assert q.all_authors()?.is_empty()
+        assert (try q.lookup_id(1)) is .Err(.NotFound)
+        let long = ""
+        for _ in 0..1100 { long.push("Δειγμα💡") }
+        let expected: Vec<db.Author> = []
+        q.exec_script("BEGIN IMMEDIATE")?
+        for i in 1..=297u64 {
+            let name = if i == 63 || i == 128 { long.clone() } else { "名 $i" }
+            let bio: Option<str> = if i == 1 || i == 63 || i == 129 || i == 297 { .Some(long.clone()) }
+                else if i % 4 == 0 { .None } else if i % 5 == 0 { .Some("") } else { .Some("bio $i") }
+            let added = q.insert_author(db.InsertAuthorParams { name: name.clone(), bio: bio.clone() })?
+            let row = db.Author { id: i.to_i64(), name, bio }
+            assert row == added
+            expected.push(move row)
+        }
+        q.exec_script("COMMIT")?
+        assert q.lookup_id(1)? == 1
+        assert q.all_authors()? == expected
+        for start in [1u64, 32, 63, 64, 99, 127, 128, 129, 260, 297, 298] {
+            let end = std.num.min(start - 1 + 32, expected.len())
+            assert q.page_authors(start.to_i64())? == expected.slice(start - 1, end)
+        }
+        assert (try q.get_author(-1)) is .Err(.NotFound)
+        let original = q.get_author(63)?
+        q.exec_script("BEGIN IMMEDIATE")?
+        assert q.update_bio(db.UpdateBioParams { id: 63, bio: .None })? == 1
+        assert q.get_author(63)?.bio.is_none()
+        assert q.update_bio(db.UpdateBioParams { id: 630, bio: .Some(NEW_BIO) })? == 0
+        q.exec_script("ROLLBACK")?
+        assert original == expected[62]
+        assert q.get_author(63)? == original
+        assert q.all_authors()? == expected
+    }
+}
+
+test "packed SQLite rejects malformed cells and keeps statement bindings fresh" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:", db.SqliteOptions { stream_limits: false })?
+        defer { assert db.SqliteQueries.close(move q) }
+        assert (try q.get_author(1)).is_err()
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        q.exec_script("INSERT INTO authors VALUES (-42,'ok',NULL),(1,X'FF',NULL),(2,'','')")?
+        assert q.lookup_id(-42)? == -42
+        assert (try q.get_author(1)) is .Err(.Decode)
+        assert (try q.all_authors()) is .Err(.Decode)
+        assert q.get_author(2)?.bio == .Some("")
+        q.exec_script("UPDATE authors SET name = 'valid' WHERE id = 1")?
+        assert q.get_author(1)?.name == "valid"
+        assert q.all_authors()?.len() == 3
+        assert q.page_authors(1)?.len() == 2
+        q.exec_script("INSERT INTO authors VALUES (3, 'bad', CAST(X'ff' AS TEXT))")?
+        assert (try q.get_author(3)) is .Err(.Decode)
+        assert q.get_author(-42)?.bio.is_none()
+    }
+}

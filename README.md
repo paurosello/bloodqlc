@@ -1,0 +1,217 @@
+# bloodqlc
+
+A native [Blood](https://blood-lang.org/) implementation of the local [sqlc](https://github.com/sqlc-dev/sqlc) workflow. Write schema migrations and annotated SQL, then generate typed Blood models and functions. The CLI, compiler, generated code and tests are written in Blood. The compiler runs locally and never calls an external SQL compiler or database server.
+
+## Run the SQLite example
+
+Use Blood 0.0.24. The lockfiles pin the first-party packages used by the compiler and each example. A first build needs access to those packages or a populated Blood package cache.
+
+```sh
+blood pkg fetch
+blood build -o ./bloodqlc
+./bloodqlc compile -f examples/authors/sqlc.yaml
+./bloodqlc generate -f examples/authors/sqlc.yaml
+(cd examples/authors && blood run)
+```
+
+The example creates a fresh SQLite database in memory and prints `Ursula Le Guin — The Dispossessed`. Run `blood run -- --tour` inside `examples/authors` to see updates, filters and deletes. The example uses a [SQLite session](#sqlite-session) by default. Run `blood run -- --portable --tour` to use the portable `sql.Db` layer. See the [SQL](examples/authors/query.sql), [generated models](examples/authors/db/models.blood), [generated functions](examples/authors/db/queries.blood) and [calling program](examples/authors/main.blood).
+
+## Use it in a Blood project
+
+1. Run `bloodqlc init` in the project directory. Edit `sqlc.yaml` and set `package` to a namespace in your Blood package. For example, use `library.db` inside the `library` package.
+2. For SQLite add `sql` and `bsqlite` as direct dependencies. Add `sql.sqlite` if you also want a portable `sql.Db` adapter. The [authors manifest](examples/authors/package.blood) shows the required SQLite capabilities and grants. Run `blood pkg lock` after changing the manifest.
+3. Put your schema and named queries in the configured locations. Run `bloodqlc generate` and then `blood test` in your package.
+
+```yaml
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schema.sql
+    queries: query.sql
+    gen:
+      blood:
+        package: library.db
+        out: db
+```
+
+`schema.sql`
+
+```sql
+CREATE TABLE authors (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    bio TEXT
+);
+```
+
+`query.sql`
+
+```sql
+-- name: GetAuthor :one
+SELECT * FROM authors WHERE id = ?;
+
+-- name: AddAuthor :one
+INSERT INTO authors (name, bio)
+VALUES (sqlc.arg(name), sqlc.narg(bio))
+RETURNING *;
+```
+
+## SQLite session
+
+SQLite now generates only the `SqliteQueries` API by default. **When upgrading**, set `emit_portable: true` under `gen.blood` before regenerating if you call free functions such as `db.get_author(id)`. The library equivalent is `Options { portable: true }`. Open it once per connection and call its methods to reuse prepared statements. The session requires `bsqlite` with `[.Clock, .Fs, .Stdio]` capabilities alongside `sql`. See the [example manifest](examples/authors/package.blood) and [config](examples/authors/sqlc.yaml). To generate only the portable functions and drop the direct `bsqlite` dependency, set `emit_sqlite_session: false` under `gen.blood`.
+
+```blood
+namespace library
+
+pub fn example_session(schema: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let queries = db.SqliteQueries.open(":memory:")?
+    defer { assert db.SqliteQueries.close(move queries) }
+    queries.exec_script(schema)?
+    let created = queries.add_author(db.AddAuthorParams { name: "Octavia Butler", bio: .None })?
+    assert queries.get_author(created.id)? == created
+}
+```
+
+The linear session owns the connection and finalizes every statement on close. It prepares each query on first use, binds new values on every call and reads the database again. A `sqlc.slice` query keeps one shape and replaces it when any list length changes. Multi-row queries decode chunks into owned results. Large text and blob fields use a fallback that reads the current row without repeating the statement.
+
+Pass `db.SqliteOptions { read_only: true }` as the second argument to `open` for a read-only database file. Foreign keys are enabled. The default busy timeout is 5,000 ms. On simple projections ordered by an integer primary key, the session can apply a positive literal `LIMIT` by stopping the cursor. Set `stream_limits: false` to keep the original limit in SQL. The [benchmark](benchmarks/README.md) measures both.
+
+Use `exec_script` only for trusted SQL, including `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK`. Use the same session throughout a transaction. The session runs batches in order and leaves transaction boundaries to the caller. When a `RETURNING` result can fail decoding, the generator uses a savepoint so a failed decode can undo that write inside an existing transaction. A single insert that returns only its typed bound columns and generated integer key can omit the savepoint. Keep the database schema in sync with the generator inputs.
+
+The default session uses the packed-row functions in Blood 0.0.24's `bsqlite` package. It bypasses `sql.Db` middleware, connection pooling and `sql.InTx`. Use the portable API where those facilities are needed. Both of these paths are implemented entirely in Blood.
+
+### Crypt system SQLite
+
+For an application already using [Crypt’s SQLite wrapper](benchmarks/anomalyco/README.md), `crypt_sqlite: true` selects a session on its system SQLite connection. The [study config](benchmarks/anomalyco/sqlc.yaml) and [runner manifest](benchmarks/anomalyco/runner/package.blood) show the dependency on Crypt’s `sqlite` package and its C shim. Provide `sqlite.SqliteSys` and use `SqliteQueries.open(path)`. The wrapper opens a writable database with WAL on files and FULL synchronization. It owns the connection settings. `SqliteOptions` applies only to the default Blood SQLite session.
+
+This backend supports fixed-parameter `:exec` and read-only `:one` and `:many` statements with flat, non-nullable `i64`, `str`, `bool`, `f64` and `Vec<u8>` values. It rejects unsupported shapes at generation. Prepared statements can retain the last bindings until reuse or close. The [measurements](benchmarks/performance/README.md) show the write gains and the cost for some point reads.
+
+## Portable SQL API
+
+For SQLite, enable `emit_portable: true` alongside the session or set `emit_sqlite_session: false` for portable output alone. Other engines always use this API. The generated free functions use `sql.Db` and assign stable statement IDs by default for fixed SQL. The adapter controls caching. Set `emit_prepared_queries: false` to disable those IDs independently of the SQLite session. The API accepts a single argument directly and groups multiple arguments in a struct by default. It binds common integer and text values directly with SQL constructors and uses `sql.ToVal` for other scalar types and checks row width before decoding by position. Duplicate column names in joins remain distinct.
+
+```blood
+namespace library
+
+pub fn example() needs { sql.Db } fails { sql.Error } {
+    let created = library.db.add_author(library.db.AddAuthorParams {
+        name: "Octavia Butler",
+        bio: .None,
+    })?
+    let author = library.db.get_author(created.id)?
+    assert author.name == "Octavia Butler"
+}
+```
+
+Provide `sql.sqlite.Memory`, `sql.sqlite.Open` or a compatible `sql.Db` layer in the caller. Apply your schema before invoking the queries. For transactions, use `provide { sql.InTx(tx.id()) }` inside `sql.tx` or `sql.tx_write`. The [integration tests](examples/authors/main_tests.blood) include rollback and missing-row cases.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `init [--v1\|--v2]` | Create a starter configuration. Existing files are preserved. |
+| `compile` | Check SQL, names, projections and parameter types without writing output. |
+| `generate` | Write `models.blood` and `queries.blood` for each configured package. |
+| `diff` | Print differences without writing files. Exit 0 for a match, 1 for differences or errors. |
+| `vet` | Compile and evaluate the selected local lint rules. |
+| `version`, `help` | Print the CLI version or usage. |
+
+Use `-f PATH` or `--file PATH` before or after a command. Discovery tries `sqlc.yaml`, `sqlc.yml` and `sqlc.json` in the working directory. Paths are relative to the config file. Both v2 `sql` entries and v1 `packages` entries are accepted. For v1, `name` supplies the namespace and `path` the output directory.
+
+Schema and query inputs accept a file, directory, list or filename glob (`*`, `?` and `**/` for recursive lookup). Directories select `*.sql`. Each expansion is sorted lexically, and list order is preserved. Use zero-padded migration numbers. The compiler skips `*.down.sql` and down sections marked by Goose, sql-migrate or dbmate directives.
+
+Generation computes all outputs first, checks path collisions and refuses to replace files without the generated header. Changed files are replaced atomically one at a time. No files are deleted.
+
+## SQL and type mapping
+
+Both `-- name: GetAuthor :one` and `/* name: GetAuthor :one */` are supported. Each annotation names one statement. Use an uppercase initial, unique names and semicolons between statements.
+
+| Annotation | Blood result |
+| --- | --- |
+| `:one` | First row or scalar. Fails with `sql.Error.NotFound` if there is no row. |
+| `:many` | `Vec<T>`, empty when there are no rows. |
+| `:exec` | Unit. Database errors propagate. |
+| `:execrows` | Affected row count as `i64`. |
+| `:execresult` | `ExecResult` with `rows_affected: i64`. |
+| `:execlastid` | SQLite insert or replace using `RETURNING rowid`. Requires a rowid table. |
+| `:batchone`, `:batchmany` | Ordered `Vec<T>` or `Vec<Vec<T>>` for a vector of inputs. |
+| `:batchexec` | A vector of affected row counts. |
+| `:copyfrom` | Total affected rows using batched inserts. Native wire COPY is outside this implementation. |
+
+Batches use `sql.Db.run_batch` and propagate the first error. Use an explicit transaction when the batch must be atomic.
+
+- PostgreSQL uses numbered `$1` placeholders. SQLite accepts `?` and `?1`. MySQL uses `?`. Use `sqlc.arg(name)` or `sqlc.narg(name)` for named and nullable arguments. `@name` works on PostgreSQL and SQLite.
+- `sqlc.slice(ids)` expands SQLite and MySQL `IN` lists into bound placeholders. An empty slice emits the SQL literal `NULL`. On PostgreSQL use `ANY(sqlc.arg(ids)::bigint[])`.
+- `sqlc.embed(alias)` produces a nested model. A null-extended join yields `Option<Model>` with `.None` when all its columns are null.
+- Integers map to `i64`, floating-point values to `f64`, booleans to `bool` and blobs to `Vec<u8>`. Text, timestamps, UUIDs, JSON and PostgreSQL numeric values use `str`. Nullable columns use `Option<T>`. Unknown or dynamic SQL types use `sql.Val`.
+- PostgreSQL enum declarations and inline MySQL enums produce Blood enums with `sql.ToVal` and `sql.FromVal` implementations. PostgreSQL one-dimensional arrays of integers, floats, booleans, text and enums use `Vec<T>`. Arrays with null elements and multidimensional arrays are unsupported.
+
+## Generator settings
+
+All settings below belong under `gen.blood`.
+
+| Key | Default | Effect |
+| --- | --- | --- |
+| `out` | required | Output directory |
+| `package` | final component of `out` | Blood namespace |
+| `query_parameter_limit` | `1` | Group more than this many arguments into a params struct. Set to `0` to always group nonempty arguments. |
+| `emit_exact_table_names` | `false` | Skip English singularization when naming models |
+| `omit_unused_structs` | `false` | Keep only table models returned or embedded by a query |
+| `emit_exported_queries` | `false` | Expose SQL constants, including the unexpanded template for slice queries |
+| `emit_prepared_queries` | `true` | Assign nonzero statement IDs for adapter caching of fixed SQL shapes |
+| `emit_sqlite_session` | `true` for SQLite | Generate `SqliteQueries` on a dedicated connection |
+| `emit_portable` | `false` | Include portable functions alongside the SQLite session |
+| `crypt_sqlite` | `false` | Use Crypt’s system SQLite wrapper for the session |
+| `rename` | empty map | Override generated identifiers, e.g. `{author: Writer}` |
+| `overrides` | empty list | Set the Blood type for a column or declared SQL type |
+
+```yaml
+overrides:
+  - column: authors.id
+    blood_type: u64
+  - db_type: integer
+    blood_type: i32
+```
+
+Column overrides take precedence. Specify the base type without `Option`. Custom types need the conversion traits appropriate for their use and must support the model's derived `Eq` and `Show` traits.
+
+## In-memory compilation
+
+The [Blood API](src/api.blood) takes ordered inputs and returns generated source text. It requires no host capabilities.
+
+```blood
+let files = bloodqlc.compile(
+    "sqlite",
+    [bloodqlc.Source { path: "schema.sql", text: "CREATE TABLE books(id INTEGER PRIMARY KEY)" }],
+    [bloodqlc.Source { path: "query.sql", text: "-- name: IDs :many\nSELECT id FROM books" }],
+    bloodqlc.Options { package_name: "library.db" },
+)?
+```
+
+## Verification and scope
+
+```sh
+blood test
+blood check
+blood lint
+blood run -- diff -f examples/authors/sqlc.yaml
+blood run -- diff -f examples/dialects/sqlc.yaml
+blood run -- vet -f examples/dialects/sqlc.yaml
+(cd examples/authors && blood test)
+(cd examples/dialects && blood test)
+blood run -- generate -f tests/sqlite/sqlc.yaml
+(cd tests/sqlite && blood test)
+(cd benchmarks && blood test)
+```
+
+SQLite compilation applies schema DDL to an isolated in-memory `bsqlite` catalog and prepares the rewritten queries without stepping them. The SQLite example supports both `SqliteQueries` and `sql.sqlite.Memory`. The [dialect tests](examples/dialects/queries_tests.blood) use `sql.Recorder` to check SQL, parameter ordering, conversions and batch behavior for PostgreSQL and MySQL. Those two engines use static analysis. A compatible database layer is needed for live execution.
+
+This is a local port with a supported SQL subset. The analyzer covers common DDL, migrations, CRUD, joins, aggregates, views, nonrecursive CTEs, derived tables, correlated subqueries and compound queries. It does not implement every vendor grammar, extension or type coercion. SQLite statements must also be supported by the pinned Blood SQLite engine.
+
+`vet` supports local comparisons, `&&`, `||`, `!`, string predicates, ASCII case conversion, and sizes over query metadata. See [the example rules](examples/dialects/sqlc.yaml). Full CEL, live server analysis and EXPLAIN, remote or cloud commands, and external generator plugins are outside this port.
+
+## Benchmarks
+
+See [before and after results](benchmarks/performance/README.md) for all suites. The [AnomalyCo migration benchmark](benchmarks/anomalyco/README.md) keeps Crypt on system SQLite and TodoBackend on Blood SQLite. A [macOS sync probe](benchmarks/anomalyco/probe/README.md) isolates time spent committing the write-ahead log.
+
+The [SQLite comparison](benchmarks/README.md) covers inline Blood SQL, typed and manual prepared statements, the portable generated API, a handwritten native control and the generated session. See the [warm results](benchmarks/session/README.md), [first execution and reuse](benchmarks/first/README.md) and [upstream research](benchmarks/research.md).

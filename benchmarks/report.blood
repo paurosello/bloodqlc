@@ -1,0 +1,125 @@
+namespace compare.report
+
+@derive(Copy)
+priv struct Observation {
+    ns: u64 = 0
+    allocs: u64 = 0
+}
+
+priv struct Pair {
+    work: str
+    cached: str
+    iters: u64
+    paths: Vec<Observation>
+}
+
+priv fn number(value: str) -> u64 {
+    let v: Option<u64> = try std.num.parse_u64(value)
+    assert v.is_some()
+    v ?? 0
+}
+
+priv fn parse(data: str, mut samples: Vec<Pair>) {
+    let lines = data.lines()
+    assert lines.len() == 649
+    for i in 0..216 {
+        let start = 1 + i * 3
+        let first = lines[start].split(",")
+        let n = number(first[5])
+        let paths: Vec<Observation> = [Observation {}, Observation {}, Observation {}]
+        for j in 0..3 {
+            let row = lines[start + j].split(",")
+            assert row.len() == 9
+            assert row[0] == first[0] && row[1] == first[1] && row[2] == first[2]
+            assert number(row[3]) == j && number(row[5]) == n && row[8] == first[8]
+            let idx: u64 = if row[4] == "Path.Typed" { 0 } else if row[4] == "Path.Manual" { 1 } else { 2 }
+            if idx == 2 { assert row[4] == "Path.Generated" }
+            assert paths[idx].ns == 0
+            let time = number(row[6])
+            assert time > 0
+            paths[idx] = Observation { ns: time, allocs: number(row[7]) }
+        }
+        samples.push(Pair { work: first[1].replace("Work.", ""), cached: first[0].clone(), iters: n, paths: move paths })
+    }
+}
+
+priv fn median(values: Vec<u64>) -> u64 {
+    let sorted = values.clone()
+    sorted.sort()
+    let n = sorted.len()
+    assert n > 0
+    (sorted[(n-1)/2] + sorted[n/2]) / 2
+}
+
+priv fn decimal(hundredths: u64) -> str {
+    let whole = hundredths / 100
+    let frac = hundredths % 100
+    if frac < 10 { "$whole.0$frac" } else { "$whole.$frac" }
+}
+
+priv fn percent(ratio: u64) -> str {
+    let bp = (ratio + 50)/100
+    if bp < 10000 { "-${decimal(10000-bp)}%" } else { "+${decimal(bp-10000)}%" }
+}
+
+priv fn summarize(samples: Vec<Pair>, cached: str, work: str, runs: u64) -> str {
+    let times: Vec<Vec<u64>> = [[], [], []]
+    let allocs: Vec<Vec<u64>> = [[], [], []]
+    let typed: Vec<u64> = []
+    let manual: Vec<u64> = []
+    let per_run: Vec<u64> = []
+    let group: Vec<u64> = []
+    for s in samples {
+        if s.work != work || s.cached != cached { continue }
+        for p in 0..3 {
+            times[p].push(s.paths[p].ns * 1000 / s.iters)
+            allocs[p].push(s.paths[p].allocs * 1000 / s.iters)
+        }
+        let ratio = s.paths[2].ns * 1_000_000 / s.paths[0].ns
+        typed.push(ratio)
+        manual.push(s.paths[2].ns * 1_000_000 / s.paths[1].ns)
+        group.push(ratio)
+        if group.len() == 18 {
+            per_run.push(median(group))
+            group.clear()
+        }
+    }
+    assert typed.len() == runs*18 && per_run.len() == runs
+    per_run.sort()
+    let row = "| $work |"
+    for p in 0..3 { row.push(" ${decimal((median(times[p])+5000)/10000)} |") }
+    row.push(" ${percent(median(typed))} | ${percent(median(manual))} |")
+    row.push(" ${percent(per_run[0])} to ${percent(per_run[runs-1])} |")
+    let counts: Vec<str> = []
+    for p in 0..3 { counts.push(decimal((median(allocs[p])+5)/10)) }
+    row.push(" ${std.text.join(counts, " / ")} |\n")
+    row
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    assert !args.is_empty()
+    if args[0] == "--anomalyco" { study_report(args)?; return }
+    if args[0] == "--anomalyco-chart" { study_chart(args)?; return }
+    if args[0] == "--session" { session_report(args)?; return }
+    if args[0] == "--first" { first_report(args)?; return }
+    // The default runner now includes sessions. Preserve positional input
+    // for the original portable CSV files as well.
+    let first = std.sys.Fs.read_text(args[0])?
+    if first.starts_with(SESSION_HEADER) { session_report(args)?; return }
+    let samples: Vec<Pair> = []
+    parse(first, mut samples)
+    for i in 1..args.len() { parse(std.sys.Fs.read_text(args[i])?, mut samples) }
+    let report = "# SQLite benchmark results\n\n"
+    report.push("${args.len()} runs, ${args.len()*18} paired batches per workload and cache setting. Times are median microseconds per call. Deltas are median paired changes in elapsed time for BloodQLC. Negative means faster. The range shows the smallest and largest per-run median versus typed SQL. Allocations are median counts per call in column order. [Method and reproduction](../README.md)\n")
+    for mode in ["true", "false"] {
+        let label = if mode == "true" { "enabled" } else { "disabled" }
+        report.push("\n## Statement cache $label\n\n")
+        report.push("| Workload | Typed SQL | Manual SQL | BloodQLC | vs typed | vs manual | Run range vs typed | Allocations |\n")
+        report.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+        for work in ["Scalar", "Lookup", "Page32", "Scan1024", "Update", "Insert"] {
+            report.push(summarize(samples, mode, work, args.len()))
+        }
+    }
+    std.sys.Stdio.write_out(report)?
+}

@@ -1,0 +1,130 @@
+namespace compare.report
+
+priv const SESSION_HEADER: str = "work,round,position,route,iterations,elapsed_ns,allocations,checksum"
+
+priv struct Round {
+    work: str
+    n: u64
+    routes: Vec<Observation>
+}
+
+priv fn route_index(name: str) -> u64 {
+    let labels: Vec<str> = ["Route.Inline", "Route.Typed", "Route.Manual", "Route.Generated", "Route.Native", "Route.Session", "Route.Exact"]
+    for i in 0..labels.len() {
+        if labels[i] == name { return i }
+    }
+    labels.len()
+}
+
+priv fn rounds_for(work: str) -> u64 { if work == "Page32" { 14 } else { 12 } }
+
+priv fn parse_rounds(data: str, mut samples: Vec<Round>) {
+    let lines = data.lines()
+    assert lines.len() == 459
+    assert lines[0] == SESSION_HEADER
+    let pos = 1u64
+    let seen: Set<str> = Set.new()
+    while pos < lines.len() {
+        let start = lines[pos].split(",")
+        let work = start[0].replace("Work.", "")
+        let rounds = rounds_for(work)
+        let count = rounds / 2
+        let n = number(start[4])
+        assert n > 0 && start[7] != "0"
+        assert seen.insert(work.clone())
+        let balance: Vec<u64> = Vec.filled(count * count, 0u64)
+        for round in 0..rounds {
+            let routes: Vec<Observation> = Vec.filled(count, Observation {})
+            for j in 0..count {
+                let row = lines[pos].split(",")
+                assert row.len() == 8
+                assert row[0] == start[0] && number(row[1]) == round && number(row[2]) == j
+                assert number(row[4]) == n && row[7] == start[7]
+                let index = route_index(row[3])
+                assert index < count && routes[index].ns == 0
+                let elapsed = number(row[5])
+                assert elapsed != 0
+                routes[index] = Observation { ns: elapsed, allocs: number(row[6]) }
+                balance[index * count + j] += 1
+                pos += 1
+            }
+            samples.push(Round { work: work.clone(), n, routes: move routes })
+        }
+        for hits in balance { assert hits == 2 }
+    }
+    assert seen.len() == 6
+}
+
+priv fn multiple(ppm: u64) -> str { "${decimal((ppm + 5000) / 10000)}×" }
+
+priv fn session_summary(rounds: Vec<Round>, work: str, runs: u64, exact: bool, mut times: str, mut gains: str, mut heaps: str) {
+    let name = if exact { "Page32 (SQL LIMIT)" } else { work.clone() }
+    let index = if exact { 6u64 } else { 5u64 }
+    let latencies: Vec<Vec<u64>> = [[], [], [], [], [], []]
+    let allocations: Vec<Vec<u64>> = [[], [], [], [], [], []]
+    let ratios: Vec<Vec<u64>> = [[], [], [], [], []]
+    let group: Vec<u64> = []
+    let per_run: Vec<u64> = []
+    let hits = 0u64
+    for sample in rounds {
+        if sample.work != work { continue }
+        let session = sample.routes[index]
+        for j in 0..6 {
+            let value = if j == 5 { session } else { sample.routes[j] }
+            latencies[j].push(value.ns * 1000 / sample.n)
+            allocations[j].push(value.allocs * 1000 / sample.n)
+            if j < 5 { ratios[j].push(value.ns * 1_000_000 / session.ns) }
+        }
+        let direct = sample.routes[0].ns
+        if direct >= session.ns * 2 { hits += 1 }
+        group.push(direct * 1_000_000 / session.ns)
+        if group.len() == rounds_for(work) {
+            per_run.push(median(group))
+            group.clear()
+        }
+    }
+    assert per_run.len() == runs && group.is_empty()
+    per_run.sort()
+    times.push("| $name |")
+    heaps.push("| $name |")
+    for j in 0..6 {
+        times.push(" ${decimal((median(latencies[j]) + 5000) / 10000)} |")
+        heaps.push(" ${decimal((median(allocations[j]) + 5) / 10)} |")
+    }
+    times.push("\n")
+    heaps.push("\n")
+    gains.push("| $name |")
+    for j in 0..5 { gains.push(" ${multiple(median(ratios[j]))} |") }
+    gains.push(" ${percent(median(ratios[0]))} | ${multiple(per_run[0])} to ${multiple(per_run[runs-1])} | $hits/${ratios[0].len()} |\n")
+}
+
+priv fn session_report(args: Vec<str>) needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let samples: Vec<Round> = []
+    let start = if args[0] == "--session" { 1u64 } else { 0u64 }
+    let runs = args.len() - start
+    assert runs > 0
+    for i in start..args.len() { parse_rounds(std.sys.Fs.read_text(args[i])?, mut samples) }
+    let calls = 0u64
+    let batches = 0u64
+    for sample in samples {
+        batches += sample.routes.len()
+        calls += sample.routes.len() * sample.n
+    }
+    let columns = "| Workload | Inline SQL | Typed stmt | Manual SQL | Portable | Native stmt | Session |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |\n"
+    let times = columns.clone()
+    let heaps = columns.clone()
+    let gains = "| Workload | vs inline | vs typed | vs manual | vs portable | vs native | Gain vs inline | Run medians vs inline | ≥2× vs inline |\n"
+    gains.push("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n")
+    for work in ["Scalar", "Lookup", "Page32", "Scan1024", "Update", "Insert"] {
+        session_summary(samples, work, runs, false, mut times, mut gains, mut heaps)
+        if work == "Page32" { session_summary(samples, work, runs, true, mut times, mut gains, mut heaps) }
+    }
+    let report = "# SQLite session benchmark\n\n$runs fresh release processes, $batches timed batches, $calls calls. [Method, paths and reproduction](../README.md)\n"
+    report.push("\n## Median microseconds per call\n\n$times\n")
+    report.push("All paths execute identical SQL except the session in Page32. It stops the ordered primary-key cursor after 32 rows. Page32 (SQL LIMIT) repeats that comparison with the original statement and the same controls.\n")
+    report.push("\n## Session throughput relative to each control\n\n$gains\n")
+    report.push("Each multiple is the median of paired control time divided by session time before rounding. 2× means twice the throughput, or 50% less elapsed time per call. The last column counts individual paired batches reaching that threshold. The range uses each process's median.\n")
+    report.push("\n## Median heap allocations per call\n\n$heaps\n")
+    report.push("All runs include parameter binding, SQL execution, decoding into owned results, and consuming those results. Statement preparation, warmup, transaction setup and rollback are outside these timings. The in-memory, single-connection session bypasses the portable adapter's pool. No path caches result rows.\n")
+    std.sys.Stdio.write_out(report)?
+}

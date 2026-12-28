@@ -1,0 +1,69 @@
+namespace bloodqlc
+
+priv struct Routine {
+    args: Vec<Column>
+    results: Vec<Column>
+}
+
+priv fn enum_labels(ts: Vec<Token>, open: u64) -> Vec<str> fails { Diagnostic } {
+    let labels: Vec<str> = []
+    for p in comma_parts(ts, open+1, close_at(ts, open))? {
+        if p.start+1 != p.end || ts[p.start].kind != .Literal { fail problem("expected an enum label") }
+        let label = ts[p.start].value
+        if labels.contains(label) { fail problem("duplicate enum value '$label'") }
+        labels.push(label.clone())
+    }
+    if labels.is_empty() { fail problem("enum has no values") }
+    labels
+}
+
+/// Read declarations only. Function bodies (including dollar-quoted SQL)
+/// are opaque tokens and are never run.
+priv fn create_function(mut db: Catalog, ts: Vec<Token>, start: u64) fails { Diagnostic } {
+    let (name, open) = qualified(ts, start)?
+    if at(ts, open) != "(" { fail problem("expected function argument list") }
+    let close = close_at(ts, open)
+    let args: Vec<Column> = []
+    for p in comma_parts(ts, open+1, close)? {
+        let i = p.start
+        if at(ts, i) == "in" { i += 1 }
+        let end = seek(ts, i, p.end, ["default", "="])
+        if i >= end { fail problem("invalid argument for '$name'") }
+        let named = i+1 < end && identifier(ts[i+1]) && !among(at(ts, i), ["timestamp", "double", "character"])
+        let arg = if named { expect_name(ts, i)? } else { "arg_${args.len()+1}" }
+        let typ = type_name(ts, if named { i+1 } else { i }, end)
+        args.push(literal_col(typ, arg))
+    }
+    if at(ts, close+1) != "returns" { fail problem("expected RETURNS for '$name'") }
+    let pos = close+2
+    let results: Vec<Column> = []
+    if at(ts, pos) == "table" && at(ts, pos+1) == "(" {
+        for p in comma_parts(ts, pos+2, close_at(ts, pos+1))? {
+            results.push(column_def(ts, p.start, p.end, name, db.engine)?)
+        }
+    } else {
+        if at(ts, pos) == "setof" { pos += 1 }
+        let end = seek(ts, pos, ts.len(), ["as", "language", "immutable", "strict", "stable", "volatile", "security", "parallel", "return"])
+        let typ = type_name(ts, pos, end)
+        if typ.is_empty() { fail problem("missing return type of '$name'") }
+        let idx = table_index(db, typ)
+        if idx < db.tables.len() { results = db.tables[idx].columns.clone() }
+        else { results.push(literal_col(typ, leaf(name))) }
+    }
+    db.routines.insert(name.clone(), Routine { args: move args, results: move results })
+}
+
+priv fn infer_calls(db: Catalog, ts: Vec<Token>, mut plan: Plan) fails { Diagnostic } {
+    if db.routines.len() == 0 { return }
+    for i in 0..ts.len() {
+        if !identifier(ts[i]) || at(ts, i+1) != "(" { continue }
+        let key = if i >= 2 && at(ts, i-1) == "." { "${ts[i-2].value}.${ts[i].value}" } else { ts[i].value.clone() }
+        let .Some(func) = db.routines.get_view(key) else { continue }
+        let args = comma_parts(ts, i+2, close_at(ts, i+1))?
+        if args.len() != func.args.len() { fail problem("wrong argument count for '$key'") }
+        for j in 0..args.len() {
+            if args[j].end == args[j].start + 1 { assign(mut plan, args[j].start, func.args[j])? }
+        }
+    }
+}
+

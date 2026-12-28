@@ -1,0 +1,171 @@
+namespace session_tests
+
+priv fn input(i: u64) -> db.PutSampleParams {
+    let edge = i == 0 || i == 64 || i == 127 || i == 128 || i == 258 || i == 320
+    let label = if edge { "長い名👩‍🔬" } else if i % 4 == 0 { "" } else { "Δ東京 $i" }
+    if edge { for _ in 0..1100 { label.push("🦑你好") } }
+    let payload: Vec<u8> = if edge { Vec.filled(9500, 0xffu8) } else if i % 3 == 0 { [] } else { [0, 1, 0xff, i.to_u8(), 0, 0xfe] }
+    let flex: sql.Val = match i % 6 {
+        0 => .Null,
+        1 => .Text("Δ mixed Unicode $i"),
+        2 => .Real(-0.875),
+        3 => .Bytes([0, 0xfe, 0xff, 0]),
+        4 => .Int(-9),
+        _ => .Int(0),
+    }
+    db.PutSampleParams {
+        id: i.to_i64() - 150, flag: i % 2 == 0,
+        maybe_flag: if i % 3 == 1 { .None } else { .Some(i % 2 == 1) },
+        score: if i % 2 == 1 { -3.25 } else { 42.0 },
+        maybe_score: if i % 4 == 0 { .None } else { .Some(-77.5) },
+        payload: payload.clone(),
+        maybe_payload: if i % 3 == 1 { .None } else { .Some(payload.clone()) },
+        label: label.clone(),
+        maybe_label: if i % 3 == 2 { .None } else { .Some(label.clone()) },
+        amount: if i == 1 { std.i64.MIN } else if i == 2 { std.i64.MAX } else { -10000 - i.to_i64() },
+        maybe_amount: if i % 3 == 1 { .None } else { .Some(-i.to_i64()) },
+        flexible: flex,
+    }
+}
+
+priv fn row(p: db.PutSampleParams) -> db.Sample {
+    db.Sample {
+        id: p.id, flag: p.flag, maybe_flag: p.maybe_flag,
+        score: p.score, maybe_score: p.maybe_score, amount: p.amount, maybe_amount: p.maybe_amount,
+        payload: p.payload.clone(), maybe_payload: p.maybe_payload.clone(),
+        label: p.label.clone(), maybe_label: p.maybe_label.clone(), flexible: p.flexible.clone(),
+    }
+}
+
+test "packed SQLite wide rows round trip primitive, optional and dynamic cells" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        for i in [0u64, 1, 2, 3, 4, 5, 6, 8, 12, 151] {
+            let p = input(i)
+            let expected = row(p)
+            assert q.put_sample(p)? == expected
+            assert q.get_sample(p.id)? == expected
+        }
+        let dynamic: Vec<sql.Val> = [.Null, .Int(-300), .Real(-0.125), .Text("🔋き"), .Bytes([]), .Bytes([0xff, 0x80, 0, 0]), .Text("")]
+        for value in dynamic {
+            assert q.set_flexible(db.SetFlexibleParams { id: -150, flexible: value.clone() })? == value
+            assert q.get_sample(-150)?.flexible == value
+        }
+        assert q.set_flexible(db.SetFlexibleParams { id: -150, flexible: .Bool(true) })? == sql.Val.Int(1)
+        let unsupported = sql.ext(.Sqlite, 8, false, [0xff])
+        assert (try q.set_flexible(db.SetFlexibleParams { id: -150, flexible: unsupported })) is .Err(.Usage)
+        assert q.set_flexible(db.SetFlexibleParams { id: -150, flexible: .Null })? == sql.Val.Null
+        assert (try q.put_sample(input(1))) is .Err(.UniqueViolation)
+        assert q.put_sample(input(33))?.id == -117
+    }
+}
+
+test "packed SQLite pages, changing rows, rollback, scalar and pair drains" {
+    provide { std.sys.Host } {
+        for stream in [true, false] {
+            let q = db.SqliteQueries.open(":memory:", db.SqliteOptions { stream_limits: stream })?
+            defer { assert db.SqliteQueries.close(move q) }
+            q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+            q.exec_script("BEGIN IMMEDIATE")?
+            let expected: Vec<db.Sample> = []
+            for i in 0..321u64 {
+                let p = input(i)
+                let e = row(p)
+                assert q.put_sample(p)? == e
+                expected.push(move e)
+            }
+            q.exec_script("COMMIT")?
+            assert q.all_samples()? == expected
+            let flags = q.flags()?
+            let blobs = q.blobs()?
+            let flexible = q.flexible()?
+            let pairs = q.pairs()?
+            assert flags.len() == 321 && blobs.len() == 321 && flexible.len() == 321 && pairs.len() == 321
+            for i in 0..321u64 {
+                assert flags[i] == expected[i].flag
+                assert blobs[i] == expected[i].maybe_payload
+                assert flexible[i] == expected[i].flexible
+                assert pairs[i].id == expected[i].id && pairs[i].amount == expected[i].amount
+            }
+            for start in [0u64, 1, 3, 60, 63, 64, 66, 126, 128, 129, 173, 191, 192, 193, 320, 321] {
+                assert q.page_samples(start.to_i64() - 150)? == expected.slice(start, std.num.min(start + 129, 321u64))
+            }
+            q.exec_script("BEGIN IMMEDIATE")?
+            let changed = q.change_samples(db.ChangeSamplesParams { maybe_flag: .Some(false), maybe_payload: .Some([0,1,2]), flexible: .Text("🐲"), id: 8 })?
+            assert changed.len() == 159
+            for item in changed {
+                assert item.id <= 8 && item.maybe_flag == .Some(false) && item.maybe_payload == .Some([0u8,1,2]) && item.flexible == sql.Val.Text("🐲")
+                assert item == q.get_sample(item.id)?
+            }
+            assert q.remove_samples(0)? == 171
+            assert q.all_samples()?.len() == 150
+            q.exec_script("ROLLBACK")?
+            assert q.all_samples()? == expected
+        }
+    }
+}
+
+test "packed SQLite malformed boolean, blob, text and types reject then recover" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let p = input(7)
+        let e = q.put_sample(p)?
+        for stmt in ["flag = 2", "maybe_flag = -1", "payload = 'bad'", "maybe_payload = 'bad'", "amount = 'oops'", "maybe_score = X'00'", "label = CAST(X'ff' AS TEXT)", "flexible = CAST(X'ff' AS TEXT)"] {
+            q.exec_script("BEGIN IMMEDIATE")?
+            q.exec_script("UPDATE samples SET $stmt")?
+            assert (try q.get_sample(p.id)) is .Err(.Decode)
+            assert (try q.all_samples()) is .Err(.Decode)
+            q.exec_script("ROLLBACK")?
+            assert q.get_sample(p.id)? == e
+            assert q.all_samples()? == [e.clone()]
+        }
+    }
+}
+
+test "failed RETURNING decode preserves other writes and releases the statement" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        for tx in [false, true] {
+            if tx { q.exec_script("BEGIN IMMEDIATE")? }
+            let _ = q.put_message("keep")?
+            assert (try q.bad_first()) is .Err(.Decode)
+            assert (try q.bad_later()) is .Err(.Decode)
+            assert (try q.bad_extra()) is .Err(.Decode)
+            assert q.read_messages()? == ["keep"]
+            let _ = q.put_message("after")?
+            if tx { q.exec_script("COMMIT")? }
+            assert q.read_messages()? == ["keep", "after"]
+            q.exec_script("DELETE FROM messages")?
+        }
+    }
+}
+
+test "packed SQLite RETURNING rolls back all changed rows after a late decode failure" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let expected: Vec<db.Sample> = []
+        q.exec_script("BEGIN IMMEDIATE")?
+        for i in 0..132u64 { expected.push(q.put_sample(input(i))?) }
+        q.exec_script("COMMIT")?
+        let args = db.ChangeSamplesParams { maybe_flag: .Some(false), maybe_payload: .Some([0,1,2]), flexible: .Text("new"), id: 8 }
+        for inside in [false, true] {
+            if inside { q.exec_script("BEGIN IMMEDIATE")? }
+            q.exec_script("UPDATE samples SET flag = 2 WHERE id = -19")?
+            assert (try q.change_samples(args)) is .Err(.Decode)
+            assert q.get_sample(-150)? == expected[0]
+            q.exec_script("UPDATE samples SET flag = 0 WHERE id = -19")?
+            if inside { q.exec_script("COMMIT")? }
+            assert q.all_samples()? == expected
+        }
+        assert q.change_samples(args)?.len() == 132
+        assert q.get_sample(-150)?.flexible == sql.Val.Text("new")
+    }
+}

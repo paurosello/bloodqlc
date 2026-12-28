@@ -1,0 +1,108 @@
+namespace compare.report
+
+// A doubling and a halving are equally far from the upstream reference.
+// Keep outliers on the plot boundary and always show their numeric values.
+priv fn chart_x(start: u64, ratio: u64) -> u64 {
+    let v = std.num.max(125_000u64, std.num.min(8_000_000u64, ratio))
+    let steps = 3.0 + std.f64.log2(v.to_f64() / 1_000_000.0)
+    start + std.f64.round(steps * 48.0).to_u64()
+}
+
+priv fn chart_axis(mut out: str, x: u64, label: str) {
+    out.push("<text x='$x' y='109' class='heading'>$label</text>\n")
+    out.push("<text x='${x+374}' y='136' class='s number'>Session</text><text x='${x+467}' y='136' class='p number'>Portable</text>\n")
+    let ticks = ["⅛×", "¼×", "½×", "1×", "2×", "4×", "8×"]
+    for i in 0..ticks.len() {
+        let t = x + i * 48
+        let color = if i == 3 { "#526677" } else { "#dbe3e9" }
+        out.push("<text x='$t' y='136' text-anchor='middle' fill='#516577'>${ticks[i]}</text>")
+        out.push("<path d='M$t 145V601 M$t 637V917' stroke='$color'/>\n")
+    }
+}
+
+priv fn chart_pair(mut out: str, group: Comparison, x: u64, y: u64) {
+    let s = median(group.routes[1].ratios)
+    let p = median(group.routes[2].ratios)
+    let a = chart_x(x, s)
+    let b = chart_x(x, p)
+    // Separate the markers vertically so equal ratios remain distinguishable.
+    out.push("<path d='M${x+144} ${y-4}H$a' class='session'/><path d='M${x+144} ${y+4}H$b' class='portable'/>")
+    out.push("<circle cx='$a' cy='${y-4}' r='4.5' class='s'/><path d='M$b ${y-1}l5 5 -5 5 -5 -5Z' class='p'/>")
+    out.push("<text x='${x+374}' y='${y+5}' class='s number'>${study_speed(s)}</text><text x='${x+467}' y='${y+5}' class='p number'>${study_speed(p)}</text>\n")
+}
+
+priv fn chart_time(group: Comparison) -> str {
+    let times: Vec<str> = []
+    for m in group.routes { times.push(decimal((median(m.ns) + 5000) / 10000)) }
+    std.text.join(times, " / ")
+}
+
+priv fn chart_body(files: Vec<Comparison>, memory: Vec<Comparison>, rounds: u64) -> str {
+    let out = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="982" viewBox="0 0 1240 982" role="img" aria-labelledby="title description">
+<title id="title">BloodQLC throughput on AnomalyCo queries</title>
+<desc id="description">Comparison with upstream code for 12 Crypt and 8 TodoBackend workloads on file-backed and in-memory databases. The tables in the file and memory reports contain every measurement.</desc>
+<style>
+text { font-family: 'Helvetica Neue', Arial, sans-serif; font-size:14px; font-variant-numeric:tabular-nums }
+.heading { font-size:18px; font-weight:700 }
+.number { text-anchor:end; font-weight:600 }
+.s { fill:#006c71 } .p { fill:#a34411 }
+.session { stroke:#108789; stroke-width:3 } .portable { stroke:#cf6d2d; stroke-width:3 }
+.hit { fill:#dbeff2; fill-opacity:0 } .row:hover .hit { fill-opacity:0.72 }
+</style>
+<rect width="1240" height="982" fill="#ffffff"/>
+<g fill="#132f40">
+<text x="24" y="38" style="font-size:26px;font-weight:700">BloodQLC throughput on AnomalyCo queries</text>
+<text x="24" y="65" fill="#516577" style="font-size:16px">Relative to upstream code. At 1× throughput is unchanged. Farther right is faster.</text>
+<circle cx="850" cy="33" r="5" class="s"/><text x="862" y="38" class="s heading">Session</text>
+<path d="M985 27l6 6 -6 6 -6 -6Z" class="p"/><text x="997" y="38" class="p heading">Portable</text>
+<path d="M24 80H1216 M24 145H1216 M24 920H1216" stroke="#adbdc7"/>
+<text x="24" y="136" fill="#516577">Workload</text>
+<path d="M715 91V917" stroke="#dbe3e9"/>
+"##
+    chart_axis(mut out, 225, "File-backed")
+    chart_axis(mut out, 745, "In memory")
+    let labels = ["Mail read", "Revision", "Account exists", "Account address", "Thread exists",
+        "Message ID", "Custom label name", "Ordered mailboxes", "Bump revision", "Next number",
+        "Edit label", "Batch, per label", "Get item", "Count active", "All items", "Active items",
+        "Completed items", "Dashboard", "Toggle item", "Lifecycle"]
+    assert files.len() == labels.len() && memory.len() == files.len()
+    let y = 145u64
+    for i in 0..files.len() {
+        let g = files[i]
+        if i == 0 || g.project != files[i-1].project {
+            out.push("<rect x='24' y='$y' width='1192' height='36' fill='#edf3f6'/><text x='36' y='${y+24}' class='heading'>${g.project}</text>\n")
+            y += 36
+        }
+        let name = labels[i]
+        out.push("<g class='row'><title>${g.project} · ${g.work} · upstream / session / portable in µs\nFile ${chart_time(g)}\nMemory ${chart_time(memory[i])}</title>")
+        out.push("<rect class='hit' x='24' y='$y' width='1192' height='35'/><text x='36' y='${y+22}'>$name</text>")
+        chart_pair(mut out, g, 225, y+17)
+        chart_pair(mut out, memory[i], 745, y+17)
+        out.push("</g>\n")
+        y += 35
+    }
+    out.push("<text x='24' y='951' fill='#516577'>Median of $rounds matched rounds per case. Each tick doubles throughput. Session uses Blood SQLite. Portable keeps the upstream engine.</text>\n</g></svg>\n")
+    out
+}
+
+priv fn study_chart(args: Vec<str>) needs { std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let files = comparisons()
+    let memory = comparisons()
+    let unique: Set<u64> = Set.new()
+    for i in 1..args.len() {
+        let data = std.sys.Fs.read_text(args[i])?
+        assert unique.insert(std.hash.wyhash(data, 0))
+        if data.lines()[1].starts_with("file,") { let _ = parse_study(data, mut files, "file") }
+        else { let _ = parse_study(data, mut memory, "memory") }
+    }
+    let rounds = files[0].routes[0].ns.len()
+    assert rounds > 0 && memory[0].routes[0].ns.len() == rounds
+    std.sys.Stdio.write_out(chart_body(files, memory, rounds))?
+}
+
+test "throughput chart uses reciprocal ticks and clips only beyond its edges" {
+    assert chart_x(10, 500_000) == 106
+    assert chart_x(10, 1_000_000) == 154
+    assert chart_x(10, 2_000_000) == 202
+    assert chart_x(10, 50_000) == 10 && chart_x(10, 9_000_000) == 298
+}

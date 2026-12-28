@@ -1,0 +1,10 @@
+Package {
+    name: "bloodqlc"
+    version: "0.1.0"
+    src: "src"
+    entry: "bloodqlc.main"
+    deps: [
+        Dep { name: "yaml", source: .Blood }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

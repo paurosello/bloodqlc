@@ -1,0 +1,22 @@
+version: "2"
+sql:
+  - engine: sqlite
+    schema: schemas/crypt.sql
+    queries: crypt.sql
+    gen:
+      blood:
+        emit_portable: true
+        out: runner/src/mail
+        package: study.mail
+        crypt_sqlite: true
+  - engine: sqlite
+    schema: schemas/todo.sql
+    queries: todo.sql
+    gen:
+      blood:
+        emit_portable: true
+        out: runner/src/todos
+        package: study.todos
+        overrides:
+          - column: todos.completed
+            blood_type: bool

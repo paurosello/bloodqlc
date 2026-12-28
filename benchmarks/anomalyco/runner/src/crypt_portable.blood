@@ -1,0 +1,73 @@
+namespace study
+
+// This path uses the generated free functions through CryptDb. It
+// changes the query code while keeping the upstream SQLite implementation.
+priv fn portable_address(id: str) -> str needs { sql.Db } fails { sql.Error } {
+    mail.account_address(id) catch { sql.Error.NotFound => return "", _ => ? }
+}
+
+priv fn portable_name(account: str, id: str) -> Option<str> needs { sql.Db } fails { sql.Error } {
+    let name = mail.custom_name(mail.CustomNameParams { account: account.clone(), id: id.clone() }) catch {
+        sql.Error.NotFound => return .None, _ => ?
+    }
+    .Some(move name)
+}
+
+priv fn portable_thread(k: Keys) -> bool needs { sql.Db } fails { sql.Error } {
+    let arg = mail.ThreadExistsParams { account: k.account.clone(), id: k.thread.clone() }
+    optional_i64(try mail.thread_exists(arg))?.is_some()
+}
+
+priv fn portable_message(k: Keys) -> Option<i64> needs { sql.Db } fails { sql.Error } {
+    let arg = mail.MessageRidParams { account: k.account.clone(), id: k.message.clone() }
+    optional_i64(try mail.message_rid(arg))?
+}
+
+priv fn portable_bump() -> u64 needs { sql.Db } fails { sql.Error } {
+    mail.bump()?
+    mail.revision()?.to_u64()
+}
+
+priv fn portable_mail(work: MailCase, k: Keys) -> u64 needs { sql.Db } fails { sql.Error } {
+    match work {
+        .Revision => mail.revision()?.to_u64(),
+        .AccountExists => bit(optional_i64(try mail.account_exists(k.account))?.is_some()),
+        .AccountAddress => std.hash.wyhash(portable_address(k.account)?, 0),
+        .ThreadExists => bit(portable_thread(k)?),
+        .MessageRid => (portable_message(k)? ?? 0).to_u64(),
+        .CustomName => std.hash.wyhash(portable_name(k.account, k.mailbox)? ?? "", 0),
+        .AccountBoxes => {
+            let rows = mail.account_boxes(k.account)?
+            let h = rows.len()
+            for row in rows { h = box_hash(h, row.id, row.name, row.role) }
+            h
+        }
+        .Bump => portable_bump()?,
+        .NextNumber => {
+            mail.next_number("label")?
+            mail.counter("label")?.to_u64()
+        }
+        .CreateBatch => {
+            mail.next_number("label")?
+            let num = mail.counter("label")?
+            let id = "${k.owner}:label:${num}"
+            mail.insert_box(mail.InsertBoxParams { id: move id, account: k.owner.clone(), name: "Group $num" })?
+            mix(portable_bump()?, num.to_u64())
+        }
+        .LabelEdit => {
+            sql.exec_script("BEGIN IMMEDIATE")?
+            mail.set_box_name(mail.SetBoxNameParams { id: k.label.clone(), name: k.changed.clone() })?
+            let name = portable_name(k.owner, k.label)? ?? ""
+            let v = portable_bump()?
+            sql.exec_script("COMMIT")?
+            std.hash.wyhash(name, v)
+        }
+        .MailRead => {
+            let v = mail.revision()?.to_u64()
+            let addr = portable_address(k.account)?
+            let live = portable_thread(k)?
+            let id = portable_message(k)? ?? 0
+            std.hash.wyhash(addr, mix(mix(v, bit(live)), id.to_u64()))
+        }
+    }
+}

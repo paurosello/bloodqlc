@@ -1,0 +1,161 @@
+namespace bloodqlc
+
+priv struct Rule {
+    name: str
+    message: str
+    expression: str
+}
+
+priv fn read_rules(doc: yaml.Doc, root: yaml.NodeId, node: yaml.NodeId) -> Vec<Rule> fails { Diagnostic } {
+    let rules: Vec<Rule> = []
+    let .Some(selected) = doc.get(node, "rules") else { return rules }
+    if doc.kind(selected) != .Seq { fail problem("expected list of rule names") }
+    if doc.child_count(selected) == 0 { return rules }
+    let .Some(defs) = doc.get(root, "rules") else { fail problem("missing top-level rules") }
+    let available: Map<str, Rule> = Map.new()
+    for i in 0..doc.child_count(defs) {
+        let .Some(item) = doc.at(defs, i) else { fail problem("invalid rule entry") }
+        let name = setting(doc, item, "name", "")
+        let expression = setting(doc, item, "rule", "")
+        if name.is_empty() || expression.trim().is_empty() { fail problem("each rule requires a name and a rule expression") }
+        if available.contains(name) { fail problem("duplicate rule '$name'") }
+        available.insert(name.clone(), Rule { name: name.clone(), expression: expression.clone(), message: setting(doc, item, "message", name) })
+    }
+    for i in 0..doc.child_count(selected) {
+        let .Some(item) = doc.at(selected, i) else { fail problem("invalid rule reference") }
+        let name = doc.as_str(item) ?? ""
+        let .Some(rule) = available.lookup(name) else { fail problem("undefined rule '$name'") }
+        rules.push(rule.clone())
+    }
+    rules
+}
+
+priv enum Value { Text(str), Number(u64), Flag(bool) }
+
+priv fn truth(v: Value) -> bool fails { Diagnostic } {
+    let .Flag(b) = v else { fail problem("expected a boolean expression") }
+    b
+}
+
+priv fn compare(a: Value, b: Value, op: str) -> bool fails { Diagnostic } {
+    let order = match a {
+        .Number(x) => {
+            let .Number(y) = b else { fail problem("expected number") }
+            x.cmp(y)
+        }
+        .Text(x) => {
+            let .Text(y) = b else { fail problem("expected string") }
+            x.cmp(y)
+        }
+        .Flag(x) => {
+            let y = truth(b)?
+            if x == y { std.Ordering.Equal } else if x { std.Ordering.Greater } else { std.Ordering.Less }
+        }
+    }
+    if op == "==" { return order == .Equal }
+    if op == "!=" { return order != .Equal }
+    if op == "<" { return order == .Less }
+    if op == ">" { return order == .Greater }
+    if op == "<=" { return order != .Greater }
+    order != .Less
+}
+
+/// Evaluate the local scalar portion of sqlc's CEL rules. No host code or
+/// expression strings are passed to an interpreter outside this package.
+priv fn evaluate(ts: Vec<Token>, begin: u64, end: u64, job: Job, q: Query, depth: u64) -> Value fails { Diagnostic } {
+    if depth > 64 || begin >= end { fail problem("invalid or overly nested expression") }
+    if at(ts, begin) == "(" && close_at(ts, begin) == end-1 {
+        return evaluate(ts, begin+1, end-1, job, q, depth+1)?
+    }
+    let pos = seek(ts, begin, end, ["||"])
+    if pos == end { pos = seek(ts, begin, end, ["&&"]) }
+    if pos == end { pos = seek(ts, begin, end, ["==", "!=", "<", ">", "<=", ">="]) }
+    if pos < end {
+        let op = at(ts, pos)
+        let left = evaluate(ts, begin, pos, job, q, depth+1)?
+        let right = evaluate(ts, pos+1, end, job, q, depth+1)?
+        if op == "||" { return .Flag(truth(left)? || truth(right)?) }
+        if op == "&&" { return .Flag(truth(left)? && truth(right)?) }
+        return .Flag(compare(left, right, op)?)
+    }
+    if at(ts, begin) == "!" {
+        return .Flag(!truth(evaluate(ts, begin+1, end, job, q, depth+1)?)?)
+    }
+    if begin+1 == end {
+        if ts[begin].kind == .Literal { return .Text(ts[begin].value.clone()) }
+        if ts[begin].kind == .Number {
+            let n: Option<u64> = try std.num.parse_u64(ts[begin].value)
+            let .Some(value) = n else { fail problem("expected unsigned integer") }
+            return .Number(value)
+        }
+        if at(ts, begin) == "true" || at(ts, begin) == "false" { return .Flag(at(ts, begin) == "true") }
+    }
+    if end < begin+3 || at(ts, begin+1) != "." { fail problem("unsupported rule expression") }
+    let key = "${at(ts, begin)}.${at(ts, begin+2)}"
+    let text = ""
+    if key == "query.name" { text = q.name.clone() }
+    else if key == "query.sql" { text = q.original.clone() }
+    else if key == "query.cmd" { text = q.command[1..q.command.len()].clone() }
+    else if key == "config.engine" { text = job.engine.clone() }
+    else if key == "config.version" { text = job.version.clone() }
+    else if key == "query.params" || key == "query.columns" {
+        if end != begin+7 || at(ts, begin+3) != "." || at(ts, begin+4) != "size" ||
+            at(ts, begin+5) != "(" || at(ts, begin+6) != ")" { fail problem("expected $key.size()") }
+        return .Number(if key == "query.params" { q.params.len() } else { q.fields.len() })
+    } else { fail problem("unknown rule variable '$key'") }
+    let i = begin+3
+    while i < end {
+        if at(ts, i) != "." || at(ts, i+2) != "(" { fail problem("invalid method call on $key") }
+        let op = at(ts, i+1)
+        let stop = close_at(ts, i+2)
+        if stop >= end { fail problem("unclosed $op()") }
+        if stop == i+3 {
+            if op == "lowerascii" { text = lower(text) }
+            else if op == "upperascii" { text = std.text.ascii_upper_str(text) }
+            else if op == "size" && stop+1 == end { return .Number(text.len()) }
+            else { fail problem("unsupported rule method '$op'") }
+        } else {
+            if stop+1 != end { fail problem("unexpected token after $op") }
+            let .Text(arg) = evaluate(ts, i+3, stop, job, q, depth+1)? else { fail problem("$op expects a string") }
+            if op == "contains" { return .Flag(text.contains(arg)) }
+            if op == "startswith" { return .Flag(text.starts_with(arg)) }
+            if op == "endswith" { return .Flag(text.ends_with(arg)) }
+            fail problem("unsupported rule method '$op'")
+        }
+        i = stop+1
+    }
+    .Text(move text)
+}
+
+priv fn vet(job: Job, queries: Vec<Query>) fails { Diagnostic } {
+    let issues: Vec<str> = []
+    for rule in job.rules {
+        let tokens = lex(rule.expression, "mysql")?
+        for q in queries {
+            let result = evaluate(tokens, 0, tokens.len(), job, q, 0) catch {
+                Diagnostic { message } => { fail problem("rule ${rule.name}: $message") }
+            }
+            if truth(result)? { issues.push("${q.source}:${q.line}: ${q.name}: ${rule.message} [${rule.name}]") }
+        }
+    }
+    if !issues.is_empty() { fail problem(std.text.join(issues, "\n")) }
+}
+
+test "vet local CEL predicates" {
+    let jobs = config(r#"version: 2
+sql:
+- engine: sqlite
+  queries: q
+  schema: s
+  rules: [limit-params]
+rules:
+- name: limit-params
+  rule: query.cmd == "one" && (query.params.size() > 0 || !query.sql.contains("SELECT"))
+  message: no parameters allowed
+"#)?
+    let db = Catalog { engine: "sqlite" }
+    let stmt = statements("q", "-- name: Pick :one\nSELECT ?", db.engine, true)?
+    let q = compile_query(db, stmt[0])?
+    let .Err(e) = try vet(jobs[0], [q.clone()]) else { fail problem("expected vet error") }
+    assert e.message.contains("no parameters allowed")
+}

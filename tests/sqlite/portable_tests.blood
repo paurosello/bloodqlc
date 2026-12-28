@@ -1,0 +1,28 @@
+namespace session_tests
+
+test "packed SQLite wide rows match the generated portable decoder" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        let schema = std.sys.Fs.read_text("schema.sql")?
+        q.exec_script(schema)?
+        provide { sql.sqlite.MemoryWith(stmt_cache: .Lru { cap: 64 }) } {
+            sql.exec_script(schema)?
+            for i in 0..135u64 {
+                let p = input(i)
+                let expected = row(p)
+                assert q.put_sample(p)? == expected
+                assert db.put_sample(p)? == expected
+                assert q.get_sample(p.id)? == db.get_sample(p.id)?
+            }
+            assert q.all_samples()? == db.all_samples()?
+            assert q.flexible()? == db.flexible()?
+            assert q.pairs()? == db.pairs()?
+            assert q.blobs()? == db.blobs()?
+            assert q.flags()? == db.flags()?
+            let arg = db.ChangeSamplesParams { maybe_flag: .Some(false), maybe_payload: .Some([0,1,2]), flexible: .Text("🐲"), id: 8 }
+            assert q.change_samples(arg)? == db.change_samples(arg)?
+            assert q.all_samples()? == db.all_samples()?
+        }
+    }
+}

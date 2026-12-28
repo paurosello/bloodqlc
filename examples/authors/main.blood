@@ -1,0 +1,63 @@
+namespace authors
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
+    let schema = std.sys.Fs.read_text("schema.sql")?
+    let args = std.os.args()
+    if !args.contains("--portable") { return session_demo(schema, args.contains("--tour"))? }
+    provide { sql.sqlite.Memory } {
+        sql.exec_script(schema)?
+        let author = authors.db.create_author(authors.db.CreateAuthorParams { name: "Ursula Le Guin", bio: .None })?
+        let _ = authors.db.create_book(authors.db.CreateBookParams { author_id: author.id, title: "The Dispossessed" })?
+        show_books(authors.db.author_books()?)?
+        if args.contains("--tour") { tour(author.id)? }
+    }
+}
+
+priv fn show_books(rows: Vec<db.AuthorBooksRow>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for entry in rows {
+        if entry.b is .Some(book) {
+            std.sys.Stdio.write_out("${entry.a.name} — ${book.title}\n")?
+        }
+    }
+}
+
+priv fn show_titles(name: str, books: Vec<str>) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let titles = if books.is_empty() { "No titles yet" } else { std.text.join(books, ", ") }
+    std.sys.Stdio.write_out("$name — $titles\n")?
+}
+
+priv fn tour(id: i64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let count = authors.db.update_bio(authors.db.UpdateBioParams { id, bio: .Some("Novelist and poet") })?
+    let updated = authors.db.get_author(id)?
+    std.sys.Stdio.write_out("Biographies updated — $count. ${updated.bio ?? "(none)"}\n")?
+    let other = authors.db.create_author(authors.db.CreateAuthorParams { name: "Octavia Butler", bio: .None })?
+    for entry in authors.db.list_by_ids([id, other.id])? {
+        show_titles(entry.name, authors.db.titles(entry.id)?)?
+    }
+    let removed = authors.db.delete_books(id)?
+    authors.db.delete_author(id)?
+    std.sys.Stdio.write_out("Books removed — ${removed.rows_affected}. Authors remaining — ${authors.db.count_authors()?}\n")?
+    for entry in authors.db.list_authors()? { std.sys.Stdio.write_out("${entry.name}\n")? }
+}
+
+/// Run the same example on one SQLite connection with reusable statements.
+priv fn session_demo(schema: str, full: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let q = db.SqliteQueries.open(":memory:")?
+    defer { assert db.SqliteQueries.close(move q) }
+    q.exec_script(schema)?
+    let author = q.create_author(db.CreateAuthorParams { name: "Ursula Le Guin", bio: .None })?
+    let _ = q.create_book(db.CreateBookParams { author_id: author.id, title: "The Dispossessed" })?
+    show_books(q.author_books()?)?
+    if !full { return }
+    let count = q.update_bio(db.UpdateBioParams { id: author.id, bio: .Some("Novelist and poet") })?
+    let updated = q.get_author(author.id)?
+    std.sys.Stdio.write_out("Biographies updated — $count. ${updated.bio ?? "(none)"}\n")?
+    let other = q.create_author(db.CreateAuthorParams { name: "Octavia Butler", bio: .None })?
+    for entry in q.list_by_ids([updated.id, other.id])? {
+        show_titles(entry.name, q.titles(entry.id)?)?
+    }
+    let removed = q.delete_books(author.id)?
+    q.delete_author(author.id)?
+    std.sys.Stdio.write_out("Books removed — ${removed.rows_affected}. Authors remaining — ${q.count_authors()?}\n")?
+    for entry in q.list_authors()? { std.sys.Stdio.write_out("${entry.name}\n")? }
+}

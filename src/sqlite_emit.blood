@@ -1,0 +1,391 @@
+namespace bloodqlc
+
+priv struct SessionEmitter {
+    code: str = ""
+    slots: u64 = 0
+    lengths: u64 = 0
+    rows: bool = false
+    val: bool = false
+    bind: bool = false
+}
+
+/// Blood 0.0.24 cannot drain an ordered cursor in chunks if the prepared
+/// plan contains LIMIT. Move only a final, positive literal bound on a
+/// simple primary-key projection to the caller. Reject expressions, joins,
+/// offsets, filters other than a key bound, views and non-unique orderings.
+priv fn cursor_limit(db: Catalog, q: Query) -> Option<(str, u64)> fails { Diagnostic } {
+    if q.command != ":many" || q.writes { return .None }
+    let ts = lex(q.sql, "sqlite")?
+    let n = ts.len()
+    if n < 9 || at(ts, 0) != "select" || at(ts, n-2) != "limit" || ts[n-1].kind != .Number { return .None }
+    let bound = std.num.parse_u64(ts[n-1].value) ?? 0
+    if bound == 0 || bound > 0x7fff_ffffu64 { return .None }
+    let i: u64 = 1
+    while i < n && identifier(ts[i]) {
+        i += 1
+        if at(ts, i) != "," { break }
+        i += 1
+    }
+    if at(ts, i) != "from" || i+1 >= n || !identifier(ts[i+1]) { return .None }
+    let idx = table_index(db, ts[i+1].value)
+    if idx == db.tables.len() { return .None }
+    let t = db.tables[idx]
+    for j in 1..i {
+        if at(ts, j) != "," && column_index(t, ts[j].value) == t.columns.len() { return .None }
+    }
+    i += 2
+    let filter = ""
+    if at(ts, i) == "where" {
+        if i+3 >= n || !identifier(ts[i+1]) || !among(at(ts, i+2), [">", ">=", "<", "<="]) || ts[i+3].kind != .Bind { return .None }
+        filter = ts[i+1].value.clone()
+        i += 4
+    }
+    if at(ts, i) != "order" || at(ts, i+1) != "by" || i+2 >= n || !identifier(ts[i+2]) { return .None }
+    let key = at(ts, i+2)
+    if !filter.is_empty() && key != filter { return .None }
+    let k = column_index(t, key)
+    if k >= t.columns.len() || !t.columns[k].integer_key { return .None }
+    i += 3
+    if at(ts, i) == "asc" { i += 1 }
+    if i != n-2 { return .None }
+    .Some((q.sql[0..ts[i].start].trim(), bound))
+}
+
+/// Resetting the packed API completes a pending write. Protect RETURNING
+/// with a savepoint unless the result can only contain a generated integer
+/// key and the same well-typed values we just bound. This proof assumes the
+/// declared schema, just like the generated parameter and result types.
+priv fn bound_insert(db: Catalog, q: Query, o: Options) -> bool fails { Diagnostic } {
+    if q.command != ":one" || q.params.is_empty() { return false }
+    let ts = lex(q.sql, "sqlite")?
+    if at(ts, 0) != "insert" || at(ts, 1) != "into" || at(ts, 3) != "(" { return false }
+    let idx = table_index(db, ts[2].value)
+    if idx == db.tables.len() { return false }
+    let table = db.tables[idx]
+    let cols = close_at(ts, 3)
+    if at(ts, cols+1) != "values" || at(ts, cols+2) != "(" { return false }
+    let vals = close_at(ts, cols+2)
+    if at(ts, vals+1) != "returning" { return false }
+    let names = comma_parts(ts, 4, cols)?
+    let inputs = comma_parts(ts, cols+3, vals)?
+    if inputs.len() != q.params.len() || names.len() != inputs.len() { return false }
+    let plan = bind_slots(ts, "sqlite")?
+    let bound: Set<str> = Set.new()
+    for i in 0..inputs.len() {
+        let p = inputs[i]
+        let c = names[i]
+        if p.end != p.start+1 || c.end != c.start+1 || !identifier(ts[c.start]) { return false }
+        let .Some(slot) = plan.slots.lookup(p.start) else { return false }
+        if slot >= q.params.len() { return false }
+        let param = q.params[slot]
+        let name = ts[c.start].value
+        let col = column_index(table, name)
+        if col == table.columns.len() || param.source_name != name { return false }
+        let field = table.columns[col]
+        let typ = unwrapped_type(blood_type(db, param, o)?)
+        if !((field.typ == "text" && typ == "str") || (field.typ == "integer" && typ == "i64") ||
+            (field.typ == "blob" && typ == "Vec<u8>")) { return false }
+        if !bound.insert(name.clone()) { return false }
+    }
+    let outputs = comma_parts(ts, vals+2, ts.len())?
+    if outputs.len() != q.fields.len() { return false }
+    for i in 0..outputs.len() {
+        let p = outputs[i]
+        if p.end != p.start+1 || !identifier(ts[p.start]) { return false }
+        let name = ts[p.start].value
+        let col = column_index(table, name)
+        if col == table.columns.len() { return false }
+        let field = table.columns[col]
+        if !bound.contains(name) && !(field.integer_key && blood_type(db, field, o)? == "i64") { return false }
+        if blood_type(db, field, o)? != blood_type(db, q.fields[i], o)? { return false }
+    }
+    true
+}
+
+priv fn sqlite_bind_arg(mut session: SessionEmitter, typ: str, arg: str, index: str) {
+    let optional = typ.starts_with("Option<")
+    let base = unwrapped_type(typ)
+    let v = if optional { "_value" } else { arg.clone() }
+    let call = if base == "i64" { "int64(_st, $index, $v)" }
+        else if base == "str" { "text(_st, $index, $v)" }
+        else if base == "f64" { "double(_st, $index, $v)" }
+        else if base == "bool" { "int64(_st, $index, if $v { 1 } else { 0 })" }
+        else if base == "Vec<u8>" { "blob(_st, $index, $v.view_of())" }
+        else { "" }
+    if call.is_empty() {
+        session.bind = true
+        session.code.push("    sqlite_bind(_st, $index, sql.ToVal.to_val($arg)?)?\n")
+    } else if optional {
+        session.code.push("    if $arg is .Some(_value) {\n        sqlite_check(_st, bsqlite.c_bs_bind_$call)?\n")
+        session.code.push("    } else { sqlite_check(_st, bsqlite.c_bs_bind_null(_st, $index))? }\n")
+    } else {
+        session.code.push("    sqlite_check(_st, bsqlite.c_bs_bind_$call)?\n")
+    }
+}
+
+priv fn sqlite_cell(mut session: SessionEmitter, typ: str, pos: u64) -> str {
+    let i = if pos == 0 { "_base" } else { "_base + $pos" }
+    let tag = "_tags[$i]"
+    let raw = "_vals[$i]"
+    let base = unwrapped_type(typ)
+    let value = if base == "i64" { "sqlite_int($tag, $raw)?" }
+        else if base == "str" { "sqlite_text($tag, $raw, _bytes)?" }
+        else {
+            session.val = true
+            let cell = "sqlite_value($tag, $raw, _bytes)?"
+            if typ == "sql.Val" { cell.clone() } else { "sql.FromVal.from_val($cell)?" }
+        }
+    if typ.starts_with("Option<") {
+        return "if $tag == bsqlite.ABI_NULL.to_u8() { .None } else { .Some($value) }"
+    }
+    value
+}
+
+priv fn sqlite_record(mut session: SessionEmitter, db: Catalog, o: Options, name: str, fields: Vec<Column>, offset: u64, indent: str) -> str fails { Diagnostic } {
+    let names = unique_names(fields, o)
+    let value = "$name {\n"
+    let pos = offset
+    for i in 0..fields.len() {
+        let c = fields[i]
+        let cell = ""
+        if c.typ == "embed" {
+            let t = db.tables[table_index(db, c.table)]
+            cell = sqlite_record(mut session, db, o, model_name(c.table, o), t.columns, pos, "$indent    ")?
+            if c.nullable {
+                let checks: Vec<str> = []
+                for j in 0..t.columns.len() { checks.push("_tags[_base + ${pos+j}] == bsqlite.ABI_NULL.to_u8()") }
+                cell = "if ${std.text.join(checks, " && ")} { .None } else { .Some($cell) }"
+            }
+            pos += t.columns.len()
+        } else {
+            cell = sqlite_cell(mut session, blood_type(db, c, o)?, pos)
+            pos += 1
+        }
+        value.push("$indent    ${names[i]}: $cell,\n")
+    }
+    value.push("$indent}")
+    value
+}
+
+priv fn sqlite_read_rows(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, cols: u64, limit: u64, binds: str) fails { Diagnostic } {
+    session.rows = true
+    let many = q.command == ":many"
+    let last = q.command == ":execlastid"
+    let scalar = last || (q.fields.len() == 1 && q.fields[0].typ != "embed")
+    let indent = if many { "            " } else { "    " }
+    let value = if scalar { sqlite_cell(mut session, result, 0) }
+        else { sqlite_record(mut session, db, o, result, q.fields, 0, indent)? }
+    // Bound stack use for wider projections. Outlier rows are copied once
+    // from the active cursor by sqlite_large_row, never re-executed.
+    let count = if many { std.num.clamp(768u64 / cols, 1u64, 128u64) } else { 1u64 }
+    if limit > 0 { count = std.num.min(limit, count) }
+    let cells = cols * count
+    let bytes = if !value.contains("_bytes") { 0u64 } else if many { 8192u64 } else { 256u64 }
+    let code = "    let _tags: [u8; $cells] = [0; $cells]\n    let _vals: [u64; $cells] = [0; $cells]\n"
+    let init = if bytes == 0 { "[]" } else { "[0; $bytes]" }
+    code.push("    let _buf: [u8; $bytes] = $init\n    let _cursor = SqliteCursor {}\n")
+    let data = "let _bytes = sqlite_data(_buf, _cursor)\n"
+    let eager = !q.writes && !many
+    let next = "sqlite_next(_st, $cols, _take, mut _cursor, mut _tags, mut _vals, mut _buf, $binds, $eager)?"
+    if many {
+        let hint = if limit > 0 { std.num.min(limit, 128u64) } else { 32u64 }
+        code.push("    let _out: Vec<$result> = Vec.with_capacity($hint)\n")
+        if limit > 0 {
+            code.push("    while _out.len() < $limit {\n        let _take = std.num.min($limit - _out.len(), ${count}u64).to_u32()\n")
+        } else {
+            code.push("    loop {\n        let _take = ${count}u32\n")
+        }
+        code.push("        let _rows = $next\n        if _rows == 0 { break }\n")
+        if bytes != 0 { code.push("        $data") }
+        code.push("        for _row in 0.._rows.to_u64() {\n            let _base = _row * $cols\n")
+        code.push("            _out.push($value)\n        }\n    }\n")
+    } else {
+        code.push("    let _base = 0u64\n    let _take = 1u32\n")
+        if last {
+            code.push("    let _last: Option<i64> = .None\n    while $next != 0 { _last = .Some($value) }\n")
+            code.push("    let .Some(_out) = _last else { fail sql.Error.NotFound }\n")
+        } else {
+            code.push("    if $next == 0 { fail sql.Error.NotFound }\n")
+            if bytes != 0 { code.push("    $data") }
+            code.push("    let _out: $result = $value\n")
+            if eager { code.push("    if !_cursor.done { sqlite_finish(_st)? }\n") }
+            else { code.push("    sqlite_finish(_st)?\n") }
+        }
+    }
+    session.code.push(code)
+}
+
+priv fn emit_sqlite_method(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, ret: str, signature: Vec<str>, args: Vec<str>, batch_item: bool = false) fails { Diagnostic } {
+    let name = safe_var(q.name)
+    if among(name, ["open", "close", "exec_script"]) { fail problem("query '$name' conflicts with a SqliteQueries method") }
+    let sig = if signature.is_empty() { "" } else { ", ${std.text.join(signature, ", ")}" }
+    let cols = if q.command == ":execlastid" { 1u64 } else { width(db, q.fields)? }
+    let text = "${std.text.ascii_upper_str(name)}_SQL"
+    let limit = 0u64
+    let method = if batch_item { "priv fn SqliteQueries._item_$name" } else { "pub fn SqliteQueries.$name" }
+    session.code.push("\n$method(mut _q: SqliteQueries$sig)$ret needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {\n")
+    let dynamic = false
+    for p in q.params { if p.slice { dynamic = true } }
+    let slots: Vec<u64> = []
+    if dynamic {
+        slots = sqlite_slice_prepare(mut session, q, cols, args)?
+    } else if cursor_limit(db, q)? is .Some(plan) {
+        let (prefix, n) = plan
+        limit = n
+        session.code.push("    // The loop enforces LIMIT $n and resets the cursor at the page boundary.\n")
+        session.code.push("    let _stream = _q.stream_limits\n")
+        text = "if _stream { ${literal(prefix)} } else { $text }"
+    }
+    if !dynamic { session.code.push("    let _st = sqlite_prepare(mut _q, ${session.slots}, $text, ${q.params.len()}, $cols)?\n") }
+    let guard = q.writes && cols > 0 && !bound_insert(db, q, o)?
+    if guard {
+        session.code.push("    _q.exec_script(\"SAVEPOINT bloodqlc_returning\")?\n")
+        session.code.push("    errdefer { let _ = try _q.exec_script(\"ROLLBACK TO bloodqlc_returning; RELEASE bloodqlc_returning\") }\n")
+    }
+    session.code.push("    errdefer sqlite_recover(_st)\n")
+    session.slots += 1
+    let binds = "[]"
+    // bsqlite 0.0.24 reuses small text/blob buffers across reset. Each
+    // fixed slot is overwritten on every execution, including NULLs.
+    // With at most two byte slots even mixed old/new values fit the
+    // 128 MiB binding budget (64 MiB per value). Clear other shapes.
+    let clear = dynamic
+    let large: Vec<str> = []
+    if dynamic { sqlite_slice_bind(mut session, db, o, q, args, slots)? }
+    for i in 0..args.len() {
+        if dynamic { break }
+        let typ = blood_type(db, q.params[i], o)?
+        let base = unwrapped_type(typ)
+        if base == "str" || base == "Vec<u8>" {
+            let arg = args[i]
+            if typ.starts_with("Option<") {
+                large.push("(if $arg is .Some(_v) { _v.len() > 4096 } else { false })")
+            } else { large.push("$arg.len() > 4096") }
+        } else if !among(base, ["i64", "f64", "bool"]) { clear = true }
+        if q.command == ":one" && !q.writes && args.len() == 1 && typ == "i64" {
+            // A single fixed-width parameter fits in one stack record.
+            // Only :one passes it to sqlite_next, which executes once.
+            session.code.push("    // Slot 1, INTEGER, eight bytes, followed by its signed value.\n")
+            session.code.push("    let _binds: [u8; 16] = [0; 16]\n")
+            session.code.push("    std.bytes.store_u64_le_slice(mut _binds, 0, 0x0000_0008_0001_0001u64)\n")
+            session.code.push("    std.bytes.store_u64_le_slice(mut _binds, 8, ${args[i]}.to_u64())\n")
+            binds = "_binds"
+        } else { sqlite_bind_arg(mut session, typ, args[i], "${i+1}") }
+    }
+    if cols > 0 {
+        sqlite_read_rows(mut session, db, o, q, result, cols, limit, binds)?
+    } else { session.code.push("    sqlite_finish(_st)?\n") }
+    session.code.push("    sqlite_check(_st, bsqlite.c_bs_reset(_st))?\n")
+    if clear || large.len() > 2 {
+        session.code.push("    sqlite_check(_st, bsqlite.c_bs_clear_bindings(_st))?\n")
+    } else if !large.is_empty() {
+        session.code.push("    if ${std.text.join(large, " || ")} { sqlite_check(_st, bsqlite.c_bs_clear_bindings(_st))? }\n")
+    }
+    if guard { session.code.push("    _q.exec_script(\"RELEASE bloodqlc_returning\")?\n") }
+    if cols > 0 { session.code.push("    _out\n") }
+    else if q.command != ":exec" {
+        session.code.push("    let _changes = 0i64\n    sqlite_check(_q.handle, bsqlite.c_bs_changes(_q.handle, mut _changes))?\n")
+        if q.command == ":execresult" { session.code.push("    ExecResult { rows_affected: _changes }\n") }
+        else { session.code.push("    _changes\n") }
+    }
+    session.code.push("}\n")
+}
+
+priv fn emit_sqlite_session(mut out: str, session: SessionEmitter, symbols: Set<str>) fails { Diagnostic } {
+    for symbol in ["SqliteQueries", "SqliteCursor", "SqliteOptions", "sqlite_prepare", "sqlite_error", "sqlite_check", "sqlite_finish",
+        "sqlite_bind", "sqlite_next", "sqlite_large_row", "sqlite_data", "sqlite_part", "sqlite_text", "sqlite_int", "sqlite_value", "sqlite_recover", "sqlite_validate_extra"] {
+        if symbols.contains(symbol) { fail problem("generated SQLite helper conflicts with '$symbol'") }
+    }
+    out.push("\npriv const SQLITE_SLOTS: u64 = ${session.slots}\n")
+    out.push("priv const SQLITE_LENGTHS: u64 = ${session.lengths}\n")
+    out.push(SQLITE_SESSION)
+    if session.bind { out.push(SQLITE_DYNAMIC_BIND) }
+    if session.rows { out.push(SQLITE_ROWS) }
+    if session.val { out.push(SQLITE_DYNAMIC_CELL) }
+    out.push(session.code)
+}
+
+test "cursor limits require an ordered key with a simple positive literal bound" {
+    let db = Catalog { engine: "sqlite" }
+    for stmt in statements("schema", "CREATE TABLE authors(id INTEGER PRIMARY KEY, name TEXT NOT NULL); CREATE TABLE pair(a INTEGER, b INTEGER, PRIMARY KEY(a,b)); CREATE VIEW names AS SELECT * FROM authors;", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    let q = compile_query(db, statements("q", "-- name: Page :many\nSELECT * FROM authors WHERE id >= ? ORDER BY id LIMIT 32", db.engine, true)?[0])?
+    let .Some((text, bound)) = cursor_limit(db, q)? else { fail problem("expected a streamable page") }
+    assert text == "SELECT id, name FROM authors WHERE id >= ? ORDER BY id"
+    assert bound == 32
+    q.sql = "SELECT id FROM authors ORDER BY id ASC LIMIT 1"
+    assert cursor_limit(db, q)?.is_some()
+    for other in [
+        "SELECT id FROM authors ORDER BY name LIMIT 32",
+        "SELECT id FROM authors LIMIT 32",
+        "SELECT id FROM authors ORDER BY id LIMIT 0",
+        "SELECT id FROM authors ORDER BY id LIMIT -1",
+        "SELECT id FROM authors ORDER BY id LIMIT 2 OFFSET 3",
+        "SELECT id FROM authors ORDER BY id LIMIT ?",
+        "SELECT id FROM authors WHERE name > ? ORDER BY id LIMIT 5",
+        "SELECT id FROM authors ORDER BY id DESC LIMIT 10",
+        "SELECT a FROM pair ORDER BY a LIMIT 2",
+        "SELECT id FROM names ORDER BY id LIMIT 2",
+        "SELECT upper(name) FROM authors ORDER BY id LIMIT 2",
+        "SELECT id FROM authors JOIN pair ON a = id ORDER BY id LIMIT 3",
+    ] {
+        q.sql = other.clone()
+        assert cursor_limit(db, q)?.is_none()
+    }
+}
+
+test "SQLite session is generated by default and shares normal types with the portable API" {
+    let schema = Source { path: "s", text: "CREATE TABLE logs (id integer primary key, msg text, updated real, payload blob)" }
+    let input = Source { path: "q", text: "-- name: ByID :one\nSELECT * FROM logs WHERE id = ?;\n-- name: ByIDs :many\nSELECT * FROM logs WHERE id IN (sqlc.slice('ids'));" }
+    let regular = compile("sqlite", [schema.clone()], [input.clone()], Options { sqlite_session: false })?
+    assert !regular[1].content.contains("bsqlite")
+    assert regular[1].content.contains("Vec.with_capacity(rows.items.len())")
+    assert regular[1].content.contains("query, bindings, 0)")
+    let files = compile("sqlite", [schema.clone()], [input.clone()])?
+    assert !files[0].content.contains("sql.Record")
+    assert !files[1].content.contains("sql.Db.run")
+    let both = compile("sqlite", [schema], [input], Options { portable: true })?
+    assert both[0].content == regular[0].content
+    assert both[1].content.starts_with(regular[1].content)
+    assert files[1].content.contains("SqliteQueries.by_id(")
+    assert files[1].content.contains("SqliteQueries.by_ids(")
+    assert files[1].content.contains("_q.lengths[0] == ids.len()")
+    assert files[1].content.contains("sqlite_value(")
+    assert files[1].content.contains("std.bytes.store_u64_le_slice(mut _binds, 8, id.to_u64())")
+    for engine in ["postgresql", "mysql"] {
+        let other = generate(Catalog { engine: engine.clone() }, [], Options {})?
+        assert !other[1].content.contains("bsqlite")
+    }
+}
+
+test "returning skips its savepoint only for a provably bound single insert" {
+    let db = Catalog { engine: "sqlite" }
+    let create = "create table notes(id integer primary key, title text not null, comment text default 'none')"
+    apply_schema(mut db, statements("s", create, "sqlite", false)?[0])?
+    let q = compile_query(db, statements("q", "-- name: Add :one\ninsert into notes(title,comment) values (?,?) returning *", "sqlite", true)?[0])?
+    assert bound_insert(db, q, Options {})?
+    let o = Options {}
+    o.column_types.insert("notes.id", "u64")
+    assert !bound_insert(db, q, o)?
+    for text in [
+        "insert into notes(title) values (?) returning *",
+        "insert into notes(title) values (?), (?) returning title",
+        "insert into notes(title) values (?) returning upper(title)",
+        "insert into notes(title) values (upper(?)) returning title",
+        "insert or replace into notes(title,comment) values (?,?) returning *",
+        "update notes set title = ? where id = ? returning *",
+    ] {
+        let other = compile_query(db, statements("q", "-- name: Other :one\n$text", "sqlite", true)?[0])?
+        assert !bound_insert(db, other, Options {})?
+    }
+}
+
+test "SQLite reuses bounded fixed bindings and clears wider statements" {
+    let schema = Source { path: "s", text: "CREATE TABLE files (name text not null, data blob, note text)" }
+    let input = Source { path: "q", text: "-- name: AddFile :exec\nINSERT INTO files(name, data) VALUES (?, ?);\n-- name: AddWithNote :exec\nINSERT INTO files(name, data, note) VALUES (?, ?, ?);" }
+    let files = compile("sqlite", [schema], [input])?
+    let code = files[1].content
+    assert code.contains("if arg.name.len() > 4096 || (if arg.data is .Some(_v) { _v.len() > 4096 } else { false })")
+    assert code.contains("sqlite_check(_st, bsqlite.c_bs_reset(_st))?\n    sqlite_check(_st, bsqlite.c_bs_clear_bindings(_st))?")
+}

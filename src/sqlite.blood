@@ -1,0 +1,53 @@
+namespace bloodqlc
+
+/// Prepare without stepping. This checks the SQL *after* placeholder and
+/// wildcard expansion against the same engine used by sql.sqlite.
+priv fn prepare_sqlite(mut db: bsqlite.Database, text: str) -> (u64, u64) needs { std.sys.Fs } fails { bsqlite.Error } {
+    let stmt = db.prepare(text)?
+    let counts = (stmt.parameter_count().to_u64(), stmt.column_count().to_u64())
+    let end = bsqlite.Statement.finish(move stmt, mut db)
+    match move end {
+        .Closed => counts,
+        .Failed(e) => { fail e }
+        .WrongOwner(still) => {
+            release_unowned(move still)
+            fail bsqlite.Error.Usage
+        }
+    }
+}
+
+priv fn release_unowned(move stmt: bsqlite.Statement) {
+    let _: () = loop (current: bsqlite.Statement = move stmt) {
+        match move bsqlite.Statement.release_closed(move current) {
+            .None => break,
+            .Some(still) => {
+                wrong_owner(true)
+                continue(move still)
+            }
+        }
+    }
+}
+
+priv fn wrong_owner(unreachable: bool) { assert !unreachable }
+
+priv fn check_sqlite(ddl: Vec<Statement>, catalog: Catalog, queries: Vec<Query>) needs { std.sys.Fs } fails { Diagnostic } {
+    let db = bsqlite.Database.open_memory_rw() catch {
+        e => { fail problem("cannot open in-memory SQLite catalog: $e") }
+    }
+    defer bsqlite.Database.close(move db)
+    for s in ddl {
+        let _ = db.exec(s.sql) catch {
+            e => { fail problem("${s.path}:${s.line}: SQLite schema error: $e") }
+        }
+    }
+    for q in queries {
+        let location = "${q.source}:${q.line}: ${q.name}"
+        let (bindings, cols) = prepare_sqlite(mut db, q.sql) catch {
+            e => { fail problem("$location: SQLite preparation failed: $e") }
+        }
+        let expected = if q.command == ":execlastid" { 1u64 } else { width(catalog, q.fields)? }
+        if bindings != q.params.len() || cols != expected {
+            fail problem("$location: SQLite expects $bindings parameters and $cols columns, inferred ${q.params.len()} and $expected")
+        }
+    }
+}

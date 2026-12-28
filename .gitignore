@@ -1,0 +1,13 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/bloodqlc
+
+/benchmarks/compare
+/benchmarks/local/
+/tests/sqlite/db/

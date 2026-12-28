@@ -1,0 +1,69 @@
+namespace compare
+
+/// Three consecutive timed segments on the same connection. No route has
+/// used this SQL yet. Keep the timer and recording costs between segments
+/// out of the cumulative 1, 4 and 32 call measurements.
+priv fn first_series(mut q: db.SqliteQueries, work: Work, inline_sql: bool) -> Vec<Sample>
+    needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let elapsed = 0u64
+    let allocations = 0u64
+    let checksum = 0u64
+    let begin = 0u64
+    let series: Vec<Sample> = Vec.with_capacity(3)
+    for end in [1u64, 4, 32] {
+        let before = std.perf.heap_allocs()
+        let start = std.perf.now_ns()
+        if inline_sql {
+            for i in begin..end { checksum += literal_sql(work, input_id(work, i))? }
+        } else {
+            for i in begin..end { checksum += session_call(mut q, work, input_id(work, i))? }
+        }
+        elapsed += std.perf.now_ns() - start
+        allocations += std.perf.heap_allocs() - before
+        series.push(Sample { elapsed, allocations, checksum })
+        begin = end
+    }
+    series
+}
+
+priv fn first_case(mut q: db.SqliteQueries, work: Work, inline_sql: bool) -> Vec<Sample>
+    needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    if work != .Update && work != .Insert { return first_series(mut q, work, inline_sql)? }
+    if inline_sql {
+        let tx = sql.Db.begin(.Immediate)?
+        let result = provide { sql.InTx(tx) } { first_series(mut q, work, true)? }
+        sql.Db.rollback(tx)?
+        return result
+    }
+    q.exec_script("BEGIN IMMEDIATE")?
+    let result = first_series(mut q, work, false)?
+    q.exec_script("ROLLBACK")?
+    result
+}
+
+priv fn first_use(schema: str, reverse: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let setup = fixture(schema)
+    let cases: Vec<Work> = [.Scalar, .Lookup, .Page32, .Scan1024, .Update, .Insert]
+    let counts: Vec<u64> = [1, 4, 32]
+    std.sys.Stdio.write_out("round,work,inline_first,calls,inline_ns,session_ns,inline_allocations,session_allocations,checksum\n")?
+    for round in 0..24u64 {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(setup)?
+        provide { sql.sqlite.MemoryWith(stmt_cache: .Lru { cap: 64 }) } {
+            sql.exec_script(setup)?
+            let direct = (round % 2 == 0) != reverse
+            for i in 0..cases.len() {
+                let work = cases[(round / 2 + i) % cases.len()]
+                let first = first_case(mut q, work, direct)?
+                let second = first_case(mut q, work, !direct)?
+                for j in 0..3 {
+                    let a = if direct { first[j] } else { second[j] }
+                    let b = if direct { second[j] } else { first[j] }
+                    assert a.checksum > 0 && a.checksum == b.checksum
+                    std.sys.Stdio.write_out("$round,$work,$direct,${counts[j]},${a.elapsed},${b.elapsed},${a.allocations},${b.allocations},${a.checksum}\n")?
+                }
+            }
+        }
+    }
+}

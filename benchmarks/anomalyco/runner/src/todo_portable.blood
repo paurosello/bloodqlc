@@ -1,0 +1,91 @@
+namespace study
+
+// Keep the app's sql.sqlite layer and substitute only the generated calls.
+priv fn portable_list(filter: Filter) -> Vec<Todo>
+    needs { sql.Db } fails { sql.Error } {
+    let rows = match filter {
+        .All => todos.list_all()?,
+        .Active => todos.list_active()?,
+        .Completed => todos.list_completed()?,
+    }
+    let out: Vec<Todo> = Vec.with_capacity(rows.len())
+    for r in move rows { out.push(from_generated(move r)) }
+    out
+}
+
+priv fn portable_get(id: i64) -> Option<Todo>
+    needs { sql.Db } fails { sql.Error } {
+    let r = todos.get_todo(id) catch { sql.Error.NotFound => return .None, _ => ? }
+    .Some(from_generated(move r))
+}
+
+priv fn portable_create(title: str, done: bool, order: i64) -> Todo
+    needs { sql.Db } fails { sql.Error } {
+    from_generated(todos.create_todo(todos.CreateTodoParams { title: title.clone(), completed: done, ord: order })?)
+}
+
+priv fn portable_todo(work: TodoCase, i: u64) -> u64
+    needs { sql.Db } fails { sql.Error } {
+    let id = (1 + (i*37) % TASKS).to_i64()
+    match work {
+        .Get => hash_one(portable_get(if i % 8 == 0 { 0i64 } else { id })?),
+        .Count => todos.count_left()?.to_u64(),
+        .All => hash_list(portable_list(.All)?),
+        .Active => hash_list(portable_list(.Active)?),
+        .Completed => hash_list(portable_list(.Completed)?),
+        .Toggle => {
+            let .Some(cur) = portable_get(id)? else { fail sql.Error.NotFound }
+            todos.toggle_todo(todos.ToggleTodoParams { completed: !cur.completed, id })?
+            hash_todo(todos.count_left()?.to_u64(), cur)
+        }
+        .Lifecycle => {
+            let created = portable_create(TITLE, false, id)?
+            let .Some(cur) = portable_get(created.id)? else { fail sql.Error.NotFound }
+            todos.patch_todo(todos.PatchTodoParams { title: EDIT, completed: true, ord: id+1, id: cur.id })?
+            let .Some(patched) = portable_get(cur.id)? else { fail sql.Error.NotFound }
+            let deleted = todos.delete_todo(cur.id)?
+            hash_todo(hash_todo(hash_todo(deleted.to_u64(), created), cur), patched)
+        }
+        .Dashboard => {
+            let f = filter_for(i)
+            let rows = portable_list(f)?
+            mix(hash_list(rows), todos.count_left()?.to_u64())
+        }
+    }
+}
+
+// Hold the upstream layer while installing the second independent pool.
+// Service dispatch happens once per batch, outside the measured interval.
+priv service UpstreamTodos {
+    fn sample(work: TodoCase, n: u64, offset: u64) -> Sample fails { sql.Error }
+}
+
+priv layer OriginalPool: UpstreamTodos needs { sql.Db } {
+    fn sample(work: TodoCase, n: u64, offset: u64) -> Sample fails { sql.Error } {
+        let h = 1u64
+        let before = std.perf.heap_allocs()
+        let start = std.perf.now_ns()
+        for i in 0..n { h = mix(h, original_todo(work, i+offset)? ^ i) }
+        let ns = std.perf.now_ns() - start
+        Sample { ns, allocs: std.perf.heap_allocs() - before, checksum: h }
+    }
+}
+
+priv fn verify_portable_todos(mut q: todos.SqliteQueries) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    for filter in [Filter.All, Filter.Active, Filter.Completed] {
+        assert portable_list(filter)? == migrated_list(mut q, filter)?
+    }
+    assert todos.count_left()? == q.count_left()?
+    assert portable_get(0)?.is_none()
+    for i in 1..=TASKS { assert portable_get(i.to_i64())? == migrated_get(mut q, i.to_i64())? }
+    let item = portable_create(TITLE, false, 3)?
+    assert item.title == TITLE && item.order == 3 && !item.completed
+    todos.toggle_todo(todos.ToggleTodoParams { id: item.id, completed: true })?
+    let .Some(done) = portable_get(item.id)? else { fail sql.Error.NotFound }
+    assert done.completed
+    todos.patch_todo(todos.PatchTodoParams { title: EDIT, completed: false, ord: 4, id: item.id })?
+    let .Some(changed) = portable_get(item.id)? else { fail sql.Error.NotFound }
+    assert !changed.completed && changed.order == 4 && changed.title == EDIT
+    assert todos.delete_todo(item.id)? == 1 && todos.delete_todo(item.id)? == 0
+    assert portable_get(item.id)?.is_none()
+}

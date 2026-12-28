@@ -1,0 +1,129 @@
+namespace bloodqlc
+
+// Keep Crypt's own SQLite connection policy and checked getters. Cache
+// linear statements in preparation order with one index per query.
+priv const CRYPT_SESSION: str = r##"
+pub linear struct SqliteQueries {
+    priv db: sqlite.Db
+    priv statements: Vec<sqlite.Stmt>
+    priv slots: Vec<u64>
+}
+
+priv fn crypt_error(e: sqlite.SqliteError) -> sql.Error {
+    match e.kind {
+        .Busy | .BusySnapshot | .Locked => .Busy,
+        .ConstraintUnique => .UniqueViolation,
+        .ConstraintForeignKey => .ForeignKeyViolation,
+        .ColumnType | .MalformedUtf8 | .RangeOverflow => .Decode,
+        .Sql { primary } if primary == 10 || primary == 13 || primary == 14 => .Connection,
+        .Sql { primary } if primary == 19 => .Constraint,
+        _ => .Internal,
+    }
+}
+
+pub fn SqliteQueries.open(path: str) -> SqliteQueries needs { sqlite.SqliteSys } fails { sql.Error } {
+    let db = sqlite.Db.open(path, .ReadWrite { create: true }) catch { e => fail crypt_error(e) }
+    SqliteQueries { db: move db, statements: Vec.new_linear<sqlite.Stmt>(), slots: Vec.filled(SQLITE_SLOTS, 0u64) }
+}
+
+pub fn SqliteQueries.close(move q: SqliteQueries) -> bool needs { sqlite.SqliteSys } {
+    let SqliteQueries { db, statements, .. } = move q
+    let ok = true
+    for st in move statements {
+        if !(try st.close()).is_ok() { ok = false }
+    }
+    (try db.close()).is_ok() && ok
+}
+
+pub fn SqliteQueries.exec_script(mut q: SqliteQueries, script: str) needs { sqlite.SqliteSys } fails { sql.Error } {
+    q.db.exec(script) catch { e => fail crypt_error(e) }
+}
+
+@inline
+priv fn crypt_prepare(mut q: SqliteQueries, slot: u64, query: str) -> u64 needs { sqlite.SqliteSys } fails { sql.Error } {
+    if q.slots[slot] == 0 {
+        let st = q.db.prepare(query) catch { e => fail crypt_error(e) }
+        q.statements.push_linear(move st)
+        q.slots[slot] = q.statements.len()
+    }
+    q.slots[slot] - 1
+}
+"##
+
+priv fn emit_crypt_session(mut out: str, session: SessionEmitter, symbols: Set<str>) fails { Diagnostic } {
+    for name in ["SqliteQueries", "crypt_prepare", "crypt_error"] {
+        if symbols.contains(name) { fail problem("reserved Crypt SQLite name '$name'") }
+    }
+    out.push("\npriv const SQLITE_SLOTS: u64 = ${session.slots}\n")
+    out.push(CRYPT_SESSION)
+    out.push(session.code)
+}
+
+priv fn crypt_type(typ: str) -> str fails { Diagnostic } {
+    match typ {
+        "i64" => "int", "str" => "text", "f64" => "real", "Vec<u8>" => "blob", "bool" => "bool",
+        _ => fail problem("unsupported crypt_sqlite type '$typ'"),
+    }
+}
+
+priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, ret: str, signature: Vec<str>, args: Vec<str>, constant: str) fails { Diagnostic } {
+    let name = safe_var(q.name)
+    if among(name, ["open", "close", "exec_script"]) { fail problem("reserved SQLite method '$name'") }
+    if q.command != ":exec" && (q.writes || !among(q.command, [":one", ":many"])) {
+        fail problem("crypt_sqlite supports :exec and read-only :one and :many queries")
+    }
+    let sig = if signature.is_empty() { "" } else { ", ${std.text.join(signature, ", ")}" }
+    let code = "\npub fn SqliteQueries.$name(mut _q: SqliteQueries$sig)$ret needs { sqlite.SqliteSys } fails { sql.Error } {\n"
+    code.push("    let _i = crypt_prepare(mut _q, ${session.slots}, $constant)?\n")
+    let st = "_q.statements[_i]"
+    code.push("    errdefer { let _ = try $st.reset() }\n")
+    let check = " catch { e => fail crypt_error(e) }"
+    for i in 0..q.params.len() {
+        let p = q.params[i]
+        if p.slice { fail problem("crypt_sqlite requires fixed bindings") }
+        let kind = crypt_type(blood_type(db, p, o)?)?
+        let arg = if kind == "blob" { "${args[i]}.view_of()" } else { args[i].clone() }
+        code.push("    $st.bind_$kind(${i+1}, $arg)$check\n")
+    }
+    if q.command == ":exec" {
+        code.push("    if ($st.step()$check) { fail sql.Error.Internal }\n")
+    } else {
+        let many = q.command == ":many"
+        if many {
+            code.push("    let _out: Vec<$result> = Vec.with_capacity(16)\n    while ($st.step()$check) {\n")
+        } else {
+            code.push("    if !($st.step()$check) { fail sql.Error.NotFound }\n")
+        }
+        let pad = if many { "        " } else { "    " }
+        code.push("${pad}if $st.col_count() != ${q.fields.len()} { fail sql.Error.Decode }\n")
+        let names = unique_names(q.fields, o)
+        let cells: Vec<str> = []
+        for j in 0..q.fields.len() {
+            if q.fields[j].typ == "embed" { fail problem("crypt_sqlite requires flat results") }
+            let kind = crypt_type(blood_type(db, q.fields[j], o)?)?
+            let prefix = if q.fields.len() == 1 { "" } else { "${names[j]}: " }
+            cells.push("$prefix$st.$kind($j)$check")
+        }
+        let row = if cells.len() == 1 { cells[0].clone() } else { "$result { ${std.text.join(cells, ", ")} }" }
+        if many { code.push("        _out.push($row)\n    }\n") }
+        else { code.push("    let _out = $row\n    while ($st.step()$check) {}\n") }
+    }
+    code.push("    $st.reset()$check\n")
+    if q.command != ":exec" { code.push("    _out\n") }
+    code.push("}\n")
+    session.code.push(code)
+    session.slots += 1
+}
+
+test "Crypt SQLite keeps the system engine and rejects unsupported queries" {
+    let schema = Source { path: "s", text: "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL)" }
+    let input = Source { path: "q", text: "-- name: Title :one\nSELECT title FROM books WHERE id = ?" }
+    let files = compile("sqlite", [schema.clone()], [input.clone()], Options { crypt_sqlite: true })?
+    let code = files[1].content
+    assert code.contains("sqlite.Db.open(") && !code.contains("bsqlite.")
+    assert code.contains("bind_int(1, id)") && code.contains("errdefer")
+    assert !code.contains("sql.Db.run")
+    assert (try compile("sqlite", [schema.clone()], [input], Options { crypt_sqlite: true, sqlite_session: false })).is_err()
+    let returning = Source { path: "q", text: "-- name: Add :one\nINSERT INTO books(title) VALUES (?) RETURNING id" }
+    assert (try compile("sqlite", [schema], [returning], Options { crypt_sqlite: true })).is_err()
+}

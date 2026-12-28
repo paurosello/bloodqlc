@@ -1,0 +1,107 @@
+namespace compare
+
+/// Use the same literal in the timed path and in the untimed SQL/binding check.
+@inline
+priv fn literal_query(work: Work, id: i64) -> sql.Query {
+    match work {
+        .Scalar => sql"SELECT id FROM authors WHERE id = $id",
+        .Lookup => sql"SELECT id, name, bio FROM authors WHERE id = $id",
+        .Page32 => sql"SELECT id, name, bio FROM authors WHERE id >= $id ORDER BY id LIMIT 32",
+        .Scan1024 => sql"SELECT id, name, bio FROM authors ORDER BY id",
+        .Update => sql"UPDATE authors SET bio = $NEW_BIO WHERE id = $id",
+        .Insert => sql"INSERT INTO authors (name, bio) VALUES ($NEW_NAME, $NEW_BIO) RETURNING id, name, bio",
+    }
+}
+
+priv fn verify_literal_sql(work: Work) fails { sql.Error } {
+    let id = 37i64
+    let (text, args) = literal_query(work, id).build(.Sqlite)?
+    let expected: Vec<sql.Val> = match work {
+        .Scalar | .Lookup | .Page32 => [sql.int(id)],
+        .Scan1024 => [],
+        .Update => [sql.text(NEW_BIO), sql.int(id)],
+        .Insert => [sql.text(NEW_NAME), sql.text(NEW_BIO)],
+    }
+    assert text == statement(work)
+    assert args == expected
+}
+
+priv fn literal_sql(work: Work, id: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let query = literal_query(work, id)
+    match work {
+        .Scalar => query.scalar<i64>()?.to_u64(),
+        .Lookup => consume(query.query_one<Author>()?),
+        .Page32 | .Scan1024 => consume_all(query.query_as<Author>()?),
+        .Update => query.exec()?.to_u64(),
+        .Insert => consume(query.returning_one<Author>()?),
+    }
+}
+
+@inline
+priv fn native_text(cell: bsqlite.OwnedVal) -> str fails { bsqlite.Error } {
+    let .Text(bytes) = cell else { fail bsqlite.Error.Mismatch }
+    try { std.bytes.to_str(bytes.view_of())? } catch {
+        std.Malformed { .. } => fail bsqlite.Error.Mismatch,
+    }
+}
+
+@inline
+priv fn native_author(st: bsqlite.Statement) -> Author fails { bsqlite.Error } {
+    let .Int(id) = st.column(0)? else { fail bsqlite.Error.Mismatch }
+    let name = native_text(st.column(1)?)?
+    let cell = st.column(2)?
+    let bio: Option<str> = if cell is .Null { .None } else { .Some(native_text(cell)?) }
+    Author { id, name, bio }
+}
+
+priv fn native_result(mut conn: bsqlite.Database, mut st: bsqlite.Statement, work: Work) -> u64 needs { std.sys.Fs } fails { bsqlite.Error } {
+    if work == .Update {
+        if st.step(mut conn)? is .Row { fail bsqlite.Error.Mismatch }
+        return conn.changes().to_u64()
+    }
+    let width: u32 = if work == .Scalar { 1 } else { 3 }
+    if st.column_count() != width { fail bsqlite.Error.Mismatch }
+    if work == .Page32 || work == .Scan1024 {
+        // The hand-written control knows the page limit and the fixture size.
+        let rows: Vec<Author> = Vec.with_capacity(if work == .Page32 { 32 } else { N })
+        while st.step(mut conn)? is .Row { rows.push(native_author(st)?) }
+        return consume_all(rows)
+    }
+    if st.step(mut conn)? is .Done { fail bsqlite.Error.NotFound }
+    let result = if work == .Scalar {
+        let .Int(id) = st.column(0)? else { fail bsqlite.Error.Mismatch }
+        id.to_u64()
+    } else { consume(native_author(st)?) }
+    // Step again even for RETURNING so the write and constraint checks finish.
+    if st.step(mut conn)? is .Row { fail bsqlite.Error.Mismatch }
+    result
+}
+
+/// A hand-written prepared statement on one bsqlite connection. Each call
+/// replaces every binding, owns its decoded strings, and resets for reuse.
+priv fn native_sql(mut conn: bsqlite.Database, mut st: bsqlite.Statement, work: Work, id: i64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    conn.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    match work {
+        .Scalar | .Lookup | .Page32 => st.bind(1, .Int(id))?,
+        .Scan1024 => {},
+        .Update => {
+            st.bind(1, bsqlite.OwnedVal.text(NEW_BIO))?
+            st.bind(2, .Int(id))?
+        },
+        .Insert => {
+            st.bind(1, bsqlite.OwnedVal.text(NEW_NAME))?
+            st.bind(2, bsqlite.OwnedVal.text(NEW_BIO))?
+        },
+    }
+    let result = try native_result(mut conn, mut st, work)
+    let reset = try st.reset(mut conn)
+    if result is .Err(e) { fail e }
+    if reset is .Err(e) { fail e }
+    result.unwrap_or(0)
+}
+
+test "inline Blood SQL renders the benchmark statements and ordered parameters" {
+    for work in [Work.Scalar, Work.Lookup, Work.Page32, Work.Scan1024, Work.Update, Work.Insert] {
+        verify_literal_sql(work)?
+    }
+}

@@ -1,0 +1,124 @@
+namespace bloodqlc
+
+priv fn singular(name: str) -> str {
+    if name == "people" { return "person" }
+    if name == "children" { return "child" }
+    if name == "men" { return "man" }
+    if name == "women" { return "woman" }
+    if name == "indices" { return "index" }
+    if name == "data" { return "datum" }
+    if name.ends_with("ies") && name.len() > 3 && !name.ends_with("movies") {
+        return "${name[0..name.len()-3]}y"
+    }
+    for suffix in ["sses", "shes", "ches", "xes", "zes", "statuses", "aliases", "buses"] {
+        if name.ends_with(suffix) { return name[0..name.len()-2].clone() }
+    }
+    if name.len() > 1 && name.ends_with("s") && !name.ends_with("ss") && !name.ends_with("us") &&
+        !name.ends_with("is") && !name.ends_with("news") && !name.ends_with("series") {
+        return name[0..name.len()-1].clone()
+    }
+    name.clone()
+}
+
+priv fn snake(s: str) -> str {
+    let result = ""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if !std.text.is_ascii_alnum(c) {
+            if !result.is_empty() && !result.ends_with("_") { result.push("_") }
+            continue
+        }
+        if std.text.is_ascii_upper(c) && i > 0 && !result.ends_with("_") &&
+            (std.text.is_ascii_lower(s.byte(i-1)) || std.text.is_ascii_digit(s.byte(i-1)) ||
+            (std.text.is_ascii_upper(s.byte(i-1)) && std.text.is_ascii_lower(byte_at(s, i+1)) && !(i+2 == s.len() && s.byte(i+1) == 's'))) { result.push("_") }
+        result.push(lower(s[i..i+1].clone()))
+    }
+    if result.ends_with("_") { result = result[0..result.len()-1].clone() }
+    if result.is_empty() { return "column" }
+    if std.text.is_ascii_digit(result.byte(0)) { return "column_$result" }
+    result
+}
+
+priv fn title(s: str) -> str {
+    if s.is_empty() { return "" }
+    let out = std.text.ascii_upper_str(s[0..1].clone())
+    out.push(s[1..s.len()])
+    out
+}
+
+priv fn pascal(name: str, o: Options) -> str {
+    if o.rename.lookup(name) is .Some(v) { return title(v) }
+    let result = ""
+    for word in snake(name).split("_") {
+        result.push(title(word))
+    }
+    if among(result, ["Set", "Map", "Vec", "Option", "Result", "NotFound", "Ordering", "Box", "Eq", "Show", "Copy"]) { return "Db$result" }
+    result
+}
+
+priv fn model_name(name: str, o: Options) -> str {
+    let base = if name.starts_with("public.") { leaf(name) } else { name.replace(".", "_") }
+    pascal(if o.exact_names { base.clone() } else { singular(base) }, o)
+}
+
+priv fn safe_var(name: str) -> str {
+    let v = snake(name)
+    if reserved(v) || among(v, ["sql", "std", "params", "rows", "out", "query", "arg", "record",
+        "item", "changes", "result", "row", "bindings", "main", "offset", "batch", "ops", "results"]) {
+        return "${v}_"
+    }
+    v
+}
+
+priv fn reserved(v: str) -> bool {
+    among(v, ["if", "else", "for", "while", "in", "let", "mut", "move", "view", "fn", "pub",
+        "priv", "struct", "enum", "type", "match", "return", "namespace", "use", "needs", "fails", "fail",
+        "loop", "continue", "break", "true", "false", "is", "as", "try", "catch", "provide", "service",
+        "layer", "test", "trait", "impl", "defer", "const", "where", "self", "linear", "extern",
+        "async", "await", "fork", "with", "requires", "ensures", "from", "errdefer", "assert", "bench",
+        "union", "unsafe", "static", "export", "alias", "do", "yield", "typealias"])
+}
+
+priv fn unique_names(cols: Vec<Column>, o: Options) -> Vec<str> {
+    let names: Vec<str> = []
+    for c in cols {
+        let base = safe_var(o.rename.get(c.name) ?? c.name.clone())
+        let name = base.clone()
+        let suffix: u64 = 2
+        while names.contains(name) {
+            name = "${base}_$suffix"
+            suffix += 1
+        }
+        names.push(move name)
+    }
+    names
+}
+
+priv fn used_model(queries: Vec<Query>, name: str) -> bool {
+    for q in queries {
+        if q.model == name { return true }
+        for f in q.fields { if f.typ == "embed" && f.table == name { return true } }
+    }
+    false
+}
+
+priv fn sorted_tables(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Table> fails { Diagnostic } {
+    let tables: Vec<Table> = []
+    let names: Set<str> = Set.new()
+    for table in db.tables {
+        if o.omit_unused && !used_model(queries, table.name) { continue }
+        let name = model_name(table.name, o)
+        if !names.insert(name.clone()) { fail problem("duplicate model '$name'") }
+        tables.push(table.clone())
+    }
+    tables.sort_by { a, b => a.name.cmp(b.name) }
+    tables
+}
+
+test "model names, reserved names and initialisms" {
+    let o = Options {}
+    assert model_name("user_categories", o) == "UserCategory"
+    assert pascal("author_id", o) == "AuthorId"
+    assert snake("GetUserID") == "get_user_id"
+    assert safe_var("type") != "type"
+}

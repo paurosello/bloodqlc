@@ -1,0 +1,24 @@
+namespace compare
+
+test "benchmark paths bind and decode equivalent data" {
+    provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("schema.sql")?
+        for cached in [false, true] {
+            let cache: sql.StmtCache = if cached { .Lru { cap: 64 } } else { .Off }
+            provide { sql.sqlite.MemoryWith(stmt_cache: cache) } {
+                seed(schema)?
+                verify()?
+                let cases: Vec<Work> = [.Scalar, .Lookup, .Page32, .Scan1024, .Update, .Insert]
+                for work in cases {
+                    let text = statement(work)
+                    let stmt = sql.frag(text).prepare()?
+                    let direct = measure(.Typed, work, text, stmt, cached, 8)?
+                    assert direct.checksum > 0
+                    assert measure(.Manual, work, text, stmt, cached, 8)?.checksum == direct.checksum
+                    assert measure(.Generated, work, text, stmt, cached, 8)?.checksum == direct.checksum
+                }
+                verify()?
+            }
+        }
+    }
+}

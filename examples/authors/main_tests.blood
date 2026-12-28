@@ -1,0 +1,48 @@
+namespace authors
+
+test "generated functions execute against a fresh SQLite database" {
+    provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("schema.sql")?
+        provide { sql.sqlite.Memory } {
+            sql.exec_script(schema)?
+            assert authors.db.list_authors()?.is_empty()
+            let a = authors.db.create_author(authors.db.CreateAuthorParams { name: "Zoe", bio: .None })?
+            let b = authors.db.create_author(authors.db.CreateAuthorParams { name: "Ada's ?; --", bio: .Some("bio") })?
+            assert authors.db.count_authors()? == 2
+            assert authors.db.get_author(a.id)? == a
+            assert authors.db.list_authors()?[0] == b
+            assert authors.db.list_by_ids([a.id, b.id])?.len() == 2
+            assert authors.db.list_by_ids([])?.is_empty()
+            assert authors.db.update_bio(authors.db.UpdateBioParams { id: a.id, bio: .Some("writer") })? == 1
+            assert authors.db.get_author(a.id)?.bio == .Some("writer")
+            let id = authors.db.create_book(authors.db.CreateBookParams { author_id: a.id, title: "A book" })?
+            let joined = authors.db.author_books()?
+            assert joined.len() == 2
+            assert joined[0].b.is_none()
+            let .Some(book) = joined[1].b else { fail sql.Error.Decode }
+            assert book.id == id
+            assert authors.db.titles(a.id)?[0] == book.title
+            assert authors.db.delete_books(a.id)?.rows_affected == 1
+            authors.db.delete_author(a.id)?
+            assert (try authors.db.get_author(a.id)).err() == .Some(.NotFound)
+        }
+    }
+}
+
+test "queries participate in transaction rollback" {
+    provide { std.sys.Host } {
+        let schema = std.sys.Fs.read_text("schema.sql")?
+        provide { sql.sqlite.Memory } {
+            sql.exec_script(schema)?
+            let result = try sql.tx_write(|mut tx: sql.Tx| -> i64 {
+                provide { sql.InTx(tx.id()) } {
+                    let a = authors.db.create_author(authors.db.CreateAuthorParams { name: "Transient", bio: .None })?
+                    assert authors.db.get_author(a.id)? == a
+                    fail sql.Error.Constraint
+                }
+            })
+            assert result.err() == .Some(.Constraint)
+            assert authors.db.count_authors()? == 0
+        }
+    }
+}

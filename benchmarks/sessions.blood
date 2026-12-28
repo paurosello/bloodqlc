@@ -1,0 +1,177 @@
+namespace compare
+
+@derive(Copy, Eq, Show)
+priv enum Route { Inline, Typed, Manual, Generated, Native, Session, Exact }
+
+priv fn session_call(mut q: db.SqliteQueries, work: Work, id: i64) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    match work {
+        .Scalar => q.lookup_id(id)?.to_u64(),
+        .Lookup => consume_generated(q.get_author(id)?),
+        .Page32 => consume_generated_all(q.page_authors(id)?),
+        .Scan1024 => consume_generated_all(q.all_authors()?),
+        .Update => q.update_bio(db.UpdateBioParams { id, bio: .Some(NEW_BIO) })?.to_u64(),
+        .Insert => consume_generated(q.insert_author(db.InsertAuthorParams { name: NEW_NAME, bio: .Some(NEW_BIO) })?),
+    }
+}
+
+priv fn session_sample(mut q: db.SqliteQueries, work: Work, n: u64) -> Sample needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let writes = work == .Update || work == .Insert
+    if writes { q.exec_script("BEGIN IMMEDIATE")? }
+    let checksum = 0u64
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for i in 0..n { checksum += session_call(mut q, work, input_id(work, i))? }
+    let elapsed = std.perf.now_ns() - start
+    let allocations = std.perf.heap_allocs() - allocs
+    if writes { q.exec_script("ROLLBACK")? }
+    Sample { elapsed, allocations, checksum }
+}
+
+priv fn native_sample(mut conn: bsqlite.Database, mut st: bsqlite.Statement, work: Work, n: u64) -> Sample needs { std.sys.Fs, std.sys.Clock } fails { bsqlite.Error } {
+    let writes = work == .Update || work == .Insert
+    if writes { let _ = conn.exec("BEGIN IMMEDIATE")? }
+    let checksum = 0u64
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    for i in 0..n { checksum += native_sql(mut conn, mut st, work, input_id(work, i))? }
+    let elapsed = std.perf.now_ns() - start
+    let allocations = std.perf.heap_allocs() - allocs
+    if writes { let _ = conn.exec("ROLLBACK")? }
+    Sample { elapsed, allocations, checksum }
+}
+
+priv fn sample_route(route: Route, work: Work, text: str, stmt: sql.Stmt, n: u64,
+    mut q: db.SqliteQueries, mut exact: db.SqliteQueries, mut conn: bsqlite.Database, mut st: bsqlite.Statement,
+) -> Sample needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, bsqlite.Error } {
+    match route {
+        .Inline => measure(.Inline, work, text, stmt, true, n)?,
+        .Typed => measure(.Typed, work, text, stmt, true, n)?,
+        .Manual => measure(.Manual, work, text, stmt, true, n)?,
+        .Generated => measure(.Generated, work, text, stmt, true, n)?,
+        .Native => native_sample(mut conn, mut st, work, n)?,
+        .Session => session_sample(mut q, work, n)?,
+        .Exact => session_sample(mut exact, work, n)?,
+    }
+}
+
+// The statement never leaves the scope of its owning connection.
+priv fn wrong_owner(wrong: bool) { assert !wrong }
+
+priv fn finish_control(move st: bsqlite.Statement, mut conn: bsqlite.Database) needs { std.sys.Fs } {
+    match move bsqlite.Statement.finish(move st, mut conn) {
+        .Closed => {},
+        .Failed(_) => { assert false },
+        .WrongOwner(stmt) => {
+            let _: () = loop (current: bsqlite.Statement = move stmt) {
+                match move bsqlite.Statement.release_closed(move current) {
+                    .None => break,
+                    .Some(other) => {
+                        wrong_owner(true)
+                        continue(move other)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn paired(work: Work, reverse: bool, smoke: bool, mut q: db.SqliteQueries, mut exact: db.SqliteQueries, mut conn: bsqlite.Database)
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, bsqlite.Error, std.sys.IoError } {
+    let text = statement(work)
+    verify_literal_sql(work)?
+    let stmt = sql.frag(text).prepare()?
+    assert stmt.sql() == text
+    let st = conn.prepare(text)?
+    defer finish_control(move st, mut conn)
+    let routes: Vec<Route> = [.Inline, .Typed, .Manual, .Generated, .Native, .Session]
+    if work == .Page32 { routes.push(.Exact) }
+    let count = routes.len()
+    let n = 4u64
+    while !smoke && n < 65536 {
+        let elapsed = measure(.Typed, work, text, stmt, true, n)?.elapsed
+        if elapsed >= TARGET_NS || (work == .Update && n == N) { break }
+        n *= 2
+    }
+    let expected = measure(.Typed, work, text, stmt, true, n)?.checksum
+    assert expected != 0
+    for route in routes {
+        let warm = sample_route(route, work, text, stmt, n, mut q, mut exact, mut conn, mut st)?
+        assert warm.checksum == expected
+    }
+    // Rotate once in each direction so every route occurs twice at
+    // every position, including the extra exact-SQL comparison for Page32.
+    let rounds = if smoke { 1u64 } else { count * 2 }
+    for round in 0..rounds {
+        let backward = (round % 2 == 1) != reverse
+        for position in 0..count {
+            let shift = if backward { count - 1 - position } else { position }
+            let route = routes[(round / 2 + shift) % count]
+            let s = sample_route(route, work, text, stmt, n, mut q, mut exact, mut conn, mut st)?
+            assert s.checksum == expected
+            std.sys.Stdio.write_out("$work,$round,$position,$route,$n,${s.elapsed},${s.allocations},$expected\n")?
+        }
+    }
+}
+
+priv fn verify_session(mut q: db.SqliteQueries) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let expected = db.all_authors()?
+    assert q.all_authors()? == expected
+    for id in [1i64, 3, 4, 17, 127, 993, 1024, 1025] {
+        assert q.page_authors(id)? == db.page_authors(id)?
+        if id <= N.to_i64() {
+            assert q.lookup_id(id)? == db.lookup_id(id)?
+            assert q.get_author(id)? == db.get_author(id)?
+        }
+    }
+    q.exec_script("BEGIN IMMEDIATE")?
+    let added = q.insert_author(db.InsertAuthorParams { name: NEW_NAME, bio: .Some(NEW_BIO) })?
+    assert added.id == N.to_i64() + 1 && added.name == NEW_NAME && added.bio == .Some(NEW_BIO)
+    assert q.get_author(added.id)? == added
+    assert q.update_bio(db.UpdateBioParams { id: 4, bio: .Some(NEW_BIO) })? == 1
+    assert q.get_author(4)?.bio == .Some(NEW_BIO)
+    q.exec_script("ROLLBACK")?
+    assert q.all_authors()? == expected
+}
+
+/// The same trusted fixture is run on every independent in-memory database.
+/// No user data is interpolated into this setup script.
+priv fn fixture(schema: str) -> str {
+    let script = "$schema\nBEGIN IMMEDIATE;\n"
+    for id in 1..=N {
+        let bio = if id % 4 == 0 { "NULL" } else { "'A longer biography for author $id, stored out of line.'" }
+        script.push("INSERT INTO authors (id, name, bio) VALUES ($id, 'Author $id', $bio);\n")
+    }
+    script.push("COMMIT;")
+    script
+}
+
+priv fn compare_sessions(schema: str, reverse: bool, smoke: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, bsqlite.Error, std.sys.IoError } {
+    let setup = fixture(schema)
+    let q = db.SqliteQueries.open(":memory:")?
+    defer { assert db.SqliteQueries.close(move q) }
+    let exact = db.SqliteQueries.open(":memory:", db.SqliteOptions { stream_limits: false })?
+    defer { assert db.SqliteQueries.close(move exact) }
+    let conn = bsqlite.Database.open_memory_rw()?
+    defer bsqlite.Database.close(move conn)
+    conn.set_busy_timeout(std.time.millis(5000))
+    let _ = conn.exec("PRAGMA foreign_keys = ON")?
+    q.exec_script(setup)?
+    exact.exec_script(setup)?
+    let _ = conn.exec(setup)?
+    provide { sql.sqlite.MemoryWith(stmt_cache: .Lru { cap: 64 }) } {
+        sql.exec_script(setup)?
+        verify()?
+        verify_session(mut q)?
+        verify_session(mut exact)?
+        std.sys.Stdio.write_out("work,round,position,route,iterations,elapsed_ns,allocations,checksum\n")?
+        let cases: Vec<Work> = [.Scalar, .Lookup, .Page32, .Scan1024, .Update, .Insert]
+        for i in 0..cases.len() {
+            let work = cases[if reverse { cases.len()-1-i } else { i }]
+            paired(work, reverse, smoke, mut q, mut exact, mut conn)?
+        }
+        verify()?
+        verify_session(mut q)?
+        verify_session(mut exact)?
+    }
+}

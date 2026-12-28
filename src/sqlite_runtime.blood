@@ -1,0 +1,282 @@
+namespace bloodqlc
+
+// Templates for the SQLite session. These are ordinary Blood calls
+// to the public packed-row API in pkg/bsqlite, pinned by package.lock.
+// The generated package needs no dependency on the compiler or a C library.
+priv const SQLITE_SESSION: str = r##"
+@derive(Copy)
+pub struct SqliteOptions {
+    pub read_only: bool = false
+    pub stream_limits: bool = true
+    pub busy_timeout_ms: i64 = 5000
+}
+
+/// A single-owner SQLite connection. Each query gets one reusable
+/// statement, prepared on first use. Never caches query results.
+pub linear struct SqliteQueries {
+    priv handle: u64
+    priv statements: Vec<u64>
+    priv lengths: Vec<u64>
+    priv stream_limits: bool
+}
+
+/// Open ":memory:" or a database file. Set stream_limits to false to send
+/// the original LIMIT even for simple, ordered integer primary key reads.
+pub fn SqliteQueries.open(path: str, options: SqliteOptions = SqliteOptions {}) -> SqliteQueries needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let handle = 0u64
+    let flags = if options.read_only { bsqlite.ABI_READER } else { bsqlite.ABI_WRITER }
+    sqlite_check(0, bsqlite.c_bs_open(path, flags, mut handle))?
+    errdefer { let _ = bsqlite.c_bs_close(handle) }
+    sqlite_check(handle, bsqlite.c_bs_set_real_clock(handle, 1))?
+    sqlite_check(handle, bsqlite.c_bs_busy_timeout(handle, options.busy_timeout_ms))?
+    sqlite_check(handle, bsqlite.c_bs_exec(handle, "PRAGMA foreign_keys = ON"))?
+    SqliteQueries {
+        handle, statements: Vec.filled(SQLITE_SLOTS, 0u64),
+        lengths: Vec.filled(SQLITE_LENGTHS, 0u64), stream_limits: options.stream_limits,
+    }
+}
+
+/// Finalize all statements, even if a previous finalization failed.
+pub fn SqliteQueries.close(move q: SqliteQueries) -> bool needs { std.sys.Fs } {
+    let SqliteQueries { handle, statements, .. } = move q
+    let ok = true
+    for st in statements {
+        if st != 0 && bsqlite.c_bs_finalize(st) != bsqlite.ABI_OK { ok = false }
+    }
+    bsqlite.c_bs_close(handle) == bsqlite.ABI_OK && ok
+}
+
+/// Execute trusted SQL, including schema changes and transaction control.
+pub fn SqliteQueries.exec_script(mut q: SqliteQueries, script: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    sqlite_check(q.handle, bsqlite.c_bs_exec(q.handle, script))?
+}
+
+@cold
+priv fn sqlite_error(handle: u64, code: i32) -> sql.Error {
+    if code == bsqlite.ABI_CONSTRAINT || code == bsqlite.ABI_SQL {
+        let primary = 0i32
+        let ext = 0i32
+        let offset = -1i32
+        let needed = 0u64
+        let empty: [u8; 0] = []
+        let _ = bsqlite.c_bs_errinfo(handle, mut primary, mut ext, mut offset, mut empty, mut needed)
+        if code == bsqlite.ABI_SQL { return .Syntax { at: std.num.max(offset, 0i32).to_u64() } }
+        if ext == 1555 || ext == 2067 || ext == 2579 { return .UniqueViolation }
+        if ext == 787 { return .ForeignKeyViolation }
+        return .Constraint
+    }
+    if code == bsqlite.ABI_NOTFOUND { return .NotFound }
+    if code == bsqlite.ABI_IO || code == bsqlite.ABI_PIPE { return .Connection }
+    if code == bsqlite.ABI_BUSY || code == bsqlite.ABI_FILE_BUSY { return .Busy }
+    if code == bsqlite.ABI_MISMATCH || code == bsqlite.ABI_OVERFLOW { return .Decode }
+    if code == bsqlite.ABI_TX { return .Transaction }
+    if code == bsqlite.ABI_MISUSE || code == bsqlite.ABI_RANGE ||
+        code == bsqlite.ABI_UNSUPPORTED || code == bsqlite.ABI_AMBIGUOUS { return .Usage }
+    .Internal
+}
+
+@inline
+priv fn sqlite_check(handle: u64, code: i32) fails { sql.Error } {
+    if code != bsqlite.ABI_OK { fail sqlite_error(handle, code) }
+}
+
+@inline
+priv fn sqlite_prepare(mut q: SqliteQueries, slot: u64, text: str, params: u32, columns: u32) -> u64 needs { std.sys.Fs } fails { sql.Error } {
+    if q.statements[slot] != 0 { return q.statements[slot] }
+    let st = 0u64
+    sqlite_check(q.handle, bsqlite.c_bs_prepare(q.handle, text, mut st))?
+    errdefer { let _ = bsqlite.c_bs_finalize(st) }
+    let n = 0u32
+    sqlite_check(st, bsqlite.c_bs_bind_parameter_count(st, mut n))?
+    if n != params { fail sql.Error.Usage }
+    sqlite_check(st, bsqlite.c_bs_column_count(st, mut n))?
+    if n != columns { fail sql.Error.Decode }
+    q.statements[slot] = st
+    st
+}
+
+@inline
+priv fn sqlite_finish(st: u64) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    loop {
+        let rc = bsqlite.c_bs_step(st)
+        if rc == bsqlite.ABI_DONE { break }
+        if rc != bsqlite.ABI_ROW { fail sqlite_error(st, rc) }
+        sqlite_validate_extra(st)?
+    }
+}
+
+// :one returns the first row. Match sql.sqlite's UTF-8 validation on
+// additional rows before completing a multi-row RETURNING statement.
+@cold
+priv fn sqlite_validate_extra(st: u64) fails { sql.Error } {
+    let columns = 0u32
+    sqlite_check(st, bsqlite.c_bs_column_count(st, mut columns))?
+    let empty: [u8; 0] = []
+    let bytes: Vec<u8> = []
+    for i in 0u32..columns {
+        let kind = 0u32
+        sqlite_check(st, bsqlite.c_bs_column_type(st, i, mut kind))?
+        if kind != bsqlite.ABI_TEXT { continue }
+        let n = 0u64
+        sqlite_check(st, bsqlite.c_bs_column_text(st, i, mut empty, mut n))?
+        bytes.resize_u8(n, 0)
+        sqlite_check(st, bsqlite.c_bs_column_text(st, i, mut bytes.view_of_mut(), mut n))?
+        std.bytes.validate_utf8(bytes.view_of()) catch { _ => { fail sql.Error.Decode } }
+    }
+}
+
+@cold
+priv fn sqlite_recover(st: u64) needs { std.sys.Fs } {
+    // Reset reports a sticky step error a second time. Preserve the
+    // original error and clear any partially applied bindings.
+    let _ = bsqlite.c_bs_reset(st)
+    let _ = bsqlite.c_bs_clear_bindings(st)
+}
+"##
+
+priv const SQLITE_DYNAMIC_BIND: str = r##"
+priv fn sqlite_bind(st: u64, i: u32, v: sql.Val) fails { sql.Error } {
+    let rc = match v {
+        .Null => bsqlite.c_bs_bind_null(st, i),
+        .Int(x) => bsqlite.c_bs_bind_int64(st, i, x),
+        .Real(x) => bsqlite.c_bs_bind_double(st, i, x),
+        .Bool(x) => bsqlite.c_bs_bind_int64(st, i, if x { 1 } else { 0 }),
+        .Text(x) => bsqlite.c_bs_bind_text(st, i, x),
+        .Bytes(x) => bsqlite.c_bs_bind_blob(st, i, x.view_of()),
+        .Ext { .. } => fail sql.Error.Usage,
+    }
+    sqlite_check(st, rc)?
+}
+"##
+
+priv const SQLITE_ROWS: str = r##"
+// bsqlite v0.0.24 packed row protocol, pkg/bsqlite/ffi.blood. A step
+// commits its current row. A range drain can also return uncommitted
+// successors. Acknowledge exactly those successors on the next drain.
+priv const SQLITE_STEP: u32 = 2
+priv const SQLITE_EAGER_DONE: u32 = 4
+priv const SQLITE_CLEAN_DONE: u64 = 10
+priv const SQLITE_INELIGIBLE: i32 = 2
+priv const SQLITE_RANGE: i32 = 5
+priv const SQLITE_RANGE_LAST: i32 = 6
+priv const SQLITE_RANGE_FIRST: i32 = 7
+priv const SQLITE_RANGE_FIRST_LAST: i32 = 8
+
+priv struct SqliteCursor {
+    drain: bool = false
+    step_only: bool = false
+    done: bool = false
+    advance: u32 = 0
+    used: u64 = 0
+    overflow: Vec<u8> = []
+}
+
+/// When a live row does not fit the byte buffer, fetch its actual values
+/// without stepping again. The same packed field decoder handles both cases.
+@cold
+priv fn sqlite_large_row(st: u64, width: u32, mut tags: [u8], mut vals: [u64], mut bytes: Vec<u8>) fails { sql.Error } {
+    let ncols = 0u32
+    sqlite_check(st, bsqlite.c_bs_column_count(st, mut ncols))?
+    if ncols != width { fail sql.Error.Decode }
+    let empty: [u8; 0] = []
+    for c in 0u32..width {
+        let kind = 0u32
+        sqlite_check(st, bsqlite.c_bs_column_type(st, c, mut kind))?
+        tags[c] = kind.to_u8()
+        if kind == bsqlite.ABI_INTEGER {
+            let value = 0i64
+            sqlite_check(st, bsqlite.c_bs_column_int64(st, c, mut value))?
+            vals[c] = value.to_u64()
+        } else if kind == bsqlite.ABI_FLOAT {
+            let value = 0.0
+            sqlite_check(st, bsqlite.c_bs_column_double(st, c, mut value))?
+            vals[c] = value.to_bits()
+        } else if kind == bsqlite.ABI_TEXT || kind == bsqlite.ABI_BLOB {
+            let needed = 0u64
+            sqlite_check(st, bsqlite.c_bs_column_blob(st, c, mut empty, mut needed))?
+            let start = bytes.len()
+            let end = start + needed
+            if end > 0xffff_ffffu64 { fail sql.Error.Decode }
+            bytes.resize_u8(end, 0)
+            sqlite_check(st, bsqlite.c_bs_column_blob(st, c, mut bytes.slice_mut(start, end), mut needed))?
+            if needed != end - start { fail sql.Error.Decode }
+            vals[c] = (start << 32) | needed
+        } else if kind == bsqlite.ABI_NULL { vals[c] = 0 }
+        else { fail sql.Error.Decode }
+    }
+}
+
+@inline
+priv fn sqlite_next(st: u64, width: u32, count: u32, mut cur: SqliteCursor, mut tags: [u8], mut vals: [u64], mut bytes: [u8], binds: [u8], eager: bool) -> u32 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    if !cur.overflow.is_empty() { cur.overflow.clear() }
+    if cur.drain {
+        let rows = 0u32
+        let used = 0u32
+        let status = 0i32
+        sqlite_check(st, bsqlite.c_bs_drain_rows(st, width, count, cur.advance, mut tags, mut vals, mut bytes, mut rows, mut used, mut status))?
+        // An ineligible plan (e.g. SQL LIMIT) still yields every row
+        // through step. Avoid probing it again until the next execution.
+        if status == SQLITE_INELIGIBLE { cur.step_only = true }
+        cur.advance = 0
+        if rows != 0 {
+            if rows > count || used.to_u64() > bytes.len { fail sql.Error.Internal }
+            cur.used = used.to_u64()
+            if status == SQLITE_RANGE || status == SQLITE_RANGE_LAST { cur.advance = rows }
+            if status == SQLITE_RANGE_FIRST || status == SQLITE_RANGE_FIRST_LAST { cur.advance = rows - 1 }
+            return rows
+        }
+    }
+    let applied = 0u32
+    let batch = 0u64
+    let flags = if eager { SQLITE_STEP | SQLITE_EAGER_DONE } else { SQLITE_STEP }
+    let rc = bsqlite.c_bs_bind_and_step_batch(st, flags, binds, (count << 16) | width, mut tags, mut vals, mut bytes, mut applied, mut batch)
+    if rc == bsqlite.ABI_DONE { return 0 }
+    if rc != bsqlite.ABI_ROW { fail sqlite_error(st, rc) }
+    let rows = (batch & 0xffffu64).to_u32()
+    cur.used = batch >> 32
+    cur.done = ((batch >> 16) & 0xffu64) == SQLITE_CLEAN_DONE
+    if rows > count || cur.used > bytes.len { fail sql.Error.Internal }
+    cur.drain = !cur.step_only
+    if rows > 0 { return rows }
+    sqlite_large_row(st, width, mut tags, mut vals, mut cur.overflow)?
+    1
+}
+
+@inline
+priv fn sqlite_data(buf: [u8], cur: SqliteCursor) -> [u8] from { buf, cur } {
+    if cur.overflow.is_empty() { buf[0..cur.used] } else { cur.overflow.view_of() }
+}
+
+@inline
+priv fn sqlite_part(raw: u64, bytes: [u8]) -> [u8] from { bytes } fails { sql.Error } {
+    let start = raw >> 32
+    let end = start + (raw & 0xffff_ffffu64)
+    if end > bytes.len { fail sql.Error.Decode }
+    bytes[start..end]
+}
+
+@inline
+priv fn sqlite_text(tag: u8, raw: u64, bytes: [u8]) -> str fails { sql.Error } {
+    if tag != bsqlite.ABI_TEXT.to_u8() { fail sql.Error.Decode }
+    let part = sqlite_part(raw, bytes)?
+    std.bytes.to_str(part) catch { _ => { fail sql.Error.Decode } }
+}
+
+@inline
+priv fn sqlite_int(tag: u8, raw: u64) -> i64 fails { sql.Error } {
+    if tag != bsqlite.ABI_INTEGER.to_u8() { fail sql.Error.Decode }
+    raw.to_i64()
+}
+"##
+
+priv const SQLITE_DYNAMIC_CELL: str = r##"
+@inline
+priv fn sqlite_value(tag: u8, raw: u64, bytes: [u8]) -> sql.Val fails { sql.Error } {
+    if tag == bsqlite.ABI_NULL.to_u8() { return .Null }
+    if tag == bsqlite.ABI_INTEGER.to_u8() { return .Int(raw.to_i64()) }
+    if tag == bsqlite.ABI_FLOAT.to_u8() { return .Real(std.f64.from_bits(raw)) }
+    if tag == bsqlite.ABI_TEXT.to_u8() { return .Text(sqlite_text(tag, raw, bytes)?) }
+    if tag == bsqlite.ABI_BLOB.to_u8() { return sql.bytes(sqlite_part(raw, bytes)?) }
+    fail sql.Error.Decode
+}
+"##

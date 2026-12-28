@@ -1,0 +1,160 @@
+namespace study
+
+// All mail data is synthetic. No route reads an account or a profile.
+priv const ACCOUNTS: u64 = 8
+priv const THREADS: u64 = 64
+priv const BOXES: u64 = 16
+priv const INPUTS: u64 = 1024
+
+priv struct Keys {
+    account: str
+    thread: str
+    message: str
+    mailbox: str
+    owner: str
+    label: str
+    changed: str
+}
+
+priv fn mail_setup(schema: str) -> str {
+    let script = "$schema\nBEGIN IMMEDIATE;\nINSERT INTO meta (k,n) VALUES ('revision',1);\n"
+    let roles = ["inbox", "sent", "drafts", "trash", "junk", "all", "flagged"]
+    for a in 0..ACCOUNTS {
+        script.push("INSERT INTO accounts VALUES ('a$a','Team $a','synthetic','Owner $a','a$a@example.invalid',120,$a,0);\n")
+        for b in 0..BOXES {
+            let role = if b < roles.len() { roles[b].clone() } else { "custom" }
+            script.push("INSERT INTO mailboxes VALUES ('a$a:b$b','a$a','Folder $b — $role','$role',$b);\n")
+        }
+        // Each live conversation has two messages. Also include one empty thread.
+        for t in 0..=THREADS {
+            let count = if t == THREADS { 0u64 } else { 2u64 }
+            script.push("INSERT INTO threads VALUES ('a$a','t$t','Thread $t','People','known',$count,$t);\n")
+            for j in 0..count {
+                let m = 2*t+j
+                script.push("INSERT INTO messages (account,id,thread,sender,address,recipients,subject,date,preview,text,html,unread,mid) VALUES ('a$a','m$m','t$t','A','a@example.invalid','Me','Thread $t',$m,'Preview','Message $m','',${j % 2},'a$a:$m');\n")
+            }
+        }
+    }
+    script.push("COMMIT;")
+    script
+}
+
+priv fn mail_keys() -> Vec<Keys> {
+    let result: Vec<Keys> = Vec.with_capacity(INPUTS)
+    for i in 0..INPUTS {
+        let v = (i * 733 + 23) % INPUTS
+        let a = v % ACCOUNTS
+        let m = v / ACCOUNTS
+        let b = (m * 5 + a) % BOXES
+        let owner = "a$a"
+        // Hit and miss a different set of keys. Rename only existing custom labels.
+        let variant = (i + i/16) % 16
+        let account = if variant == 0 { "missing" } else { owner.clone() }
+        let t = if variant == 1 { THREADS } else { m/2 }
+        let message = if variant == 2 { "absent" } else { "m$m" }
+        let custom = 7 + (i / ACCOUNTS) % (BOXES - 7)
+        result.push(Keys {
+            account: move account, thread: "t$t", message: move message, mailbox: "$owner:b$b",
+            label: "$owner:b$custom", changed: "Project $i / $custom", owner: move owner,
+        })
+    }
+    result
+}
+
+priv fn verify_mail(mut db: sqlite.Db, mut q: mail.SqliteQueries, keys: Vec<Keys>)
+    needs { sql.Db, sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    assert revision(mut db)? == q.revision()?.to_u64()
+    assert revision(mut db)? == mail.revision()?.to_u64()
+    for k in keys {
+        assert account_exists(mut db, k.account)? == optional_i64(try q.account_exists(k.account))?.is_some()
+        assert account_address(mut db, k.account)? == migrated_address(mut q, k.account)?
+        assert thread_exists(mut db, k.account, k.thread)? == migrated_thread(mut q, k)?
+        assert message_rid(mut db, k.account, k.message)? == migrated_message(mut q, k)?
+        assert lb_custom_name(mut db, k.account, k.mailbox)? == migrated_name(mut q, k.account, k.mailbox)?
+        assert account_exists(mut db, k.account)? == optional_i64(try mail.account_exists(k.account))?.is_some()
+        assert account_address(mut db, k.account)? == portable_address(k.account)?
+        assert thread_exists(mut db, k.account, k.thread)? == portable_thread(k)?
+        assert message_rid(mut db, k.account, k.message)? == portable_message(k)?
+        assert lb_custom_name(mut db, k.account, k.mailbox)? == portable_name(k.account, k.mailbox)?
+    }
+    for a in 0..ACCOUNTS {
+        let id = "a$a"
+        let before = lb_account_boxes(mut db, id)?
+        let after = q.account_boxes(id)?
+        assert after == mail.account_boxes(id)?
+        assert before.len() == BOXES && after.len() == BOXES
+        for i in 0..BOXES {
+            assert before[i].id == after[i].id && before[i].role == after[i].role && before[i].name == after[i].name
+        }
+    }
+    assert lb_account_boxes(mut db, "missing")?.is_empty() && q.account_boxes("missing")?.is_empty()
+    assert mail.account_boxes("missing")?.is_empty()
+    sql.exec_script("BEGIN IMMEDIATE")?
+    mail.insert_box(mail.InsertBoxParams { id: "a0:new", account: "a0", name: "España" })?
+    assert portable_name("a0", "a0:new")? == .Some("España")
+    mail.set_box_name(mail.SetBoxNameParams { id: "a0:new", name: "After" })?
+    assert portable_name("a0", "a0:new")? == .Some("After")
+    db.exec("BEGIN IMMEDIATE")?
+    q.exec_script("BEGIN IMMEDIATE")?
+    lb_insert_box(mut db, "a0:new", "a0", "España")?
+    q.insert_box(mail.InsertBoxParams { id: "a0:new", account: "a0", name: "España" })?
+    assert lb_custom_name(mut db, "a0", "a0:new")? == .Some("España")
+    assert migrated_name(mut q, "a0", "a0:new")? == .Some("España")
+    lb_set_box_name(mut db, "a0:new", "After")?
+    q.set_box_name(mail.SetBoxNameParams { id: "a0:new", name: "After" })?
+    assert lb_custom_name(mut db, "a0", "a0:new")? == .Some("After")
+    assert migrated_name(mut q, "a0", "a0:new")? == .Some("After")
+    assert bump(mut db)? == migrated_bump(mut q)?
+    assert revision(mut db)? == portable_bump()?
+    for _ in 0..3 {
+        assert next_number(mut db, "verify")? == migrated_next(mut q, "verify")?
+        mail.next_number("verify")?
+        assert mail.counter("verify")? == q.counter("verify")?
+    }
+    sql.exec_script("ROLLBACK")?
+    assert portable_name("a0", "a0:new")?.is_none()
+    db.exec("ROLLBACK")?
+    q.exec_script("ROLLBACK")?
+    assert lb_custom_name(mut db, "a0", "a0:new")?.is_none()
+    assert migrated_name(mut q, "a0", "a0:new")?.is_none()
+}
+
+// Inspect the committed inserts, then restore mailbox cardinality for the
+// next sample. The revision and counter keep advancing on all routes.
+priv fn check_batch(mut db: sqlite.Db, mut q: mail.SqliteQueries, count: u64)
+    needs { sql.Db, sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    let rows = 0u64
+    for i in 0..ACCOUNTS {
+        let account = "a$i"
+        let original = lb_account_boxes(mut db, account)?
+        let generated = q.account_boxes(account)?
+        assert mail.account_boxes(account)? == generated
+        assert original.len() == generated.len()
+        for j in 0..original.len() {
+            assert original[j].id == generated[j].id && original[j].name == generated[j].name && original[j].role == generated[j].role
+        }
+        rows += original.len()
+    }
+    assert rows == BOXES * ACCOUNTS + count
+    let clean = "DELETE FROM mailboxes WHERE id LIKE 'a%:label:%'"
+    db.exec(clean)?
+    q.exec_script(clean)?
+    sql.exec_script(clean)?
+}
+
+// Keep later workloads independent of case order, even across processes.
+priv fn reset_mail(mut db: sqlite.Db, mut q: mail.SqliteQueries, work: MailCase)
+    needs { sql.Db, sqlite.SqliteSys } fails { sqlite.SqliteError, sql.Error } {
+    let clean = "BEGIN IMMEDIATE; UPDATE meta SET n = 1 WHERE k = 'revision'; DELETE FROM meta WHERE k = 'label';"
+    if work == .LabelEdit {
+        for a in 0..ACCOUNTS {
+            for b in 7..BOXES {
+                clean.push("UPDATE mailboxes SET name = 'Folder $b — custom' WHERE id = 'a$a:b$b';")
+            }
+        }
+    }
+    clean.push("COMMIT;")
+    db.exec(clean)?
+    q.exec_script(clean)?
+    sql.exec_script(clean)?
+}

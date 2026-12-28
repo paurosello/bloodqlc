@@ -1,0 +1,131 @@
+namespace compare
+
+priv const N: u64 = 1024
+priv const NEW_BIO: str = "New biography long enough to require a heap allocation."
+priv const NEW_NAME: str = "An author with a longer name"
+
+@derive(Copy, Eq, Show)
+priv enum Work { Scalar, Lookup, Page32, Scan1024, Update, Insert }
+
+@derive(Copy, Eq, Show)
+priv enum Path { Typed, Manual, Generated, Inline }
+
+/// Handwritten SQL. Fail before timing if the generator changes a statement.
+priv fn statement(work: Work) -> str {
+    let (text, generated) = match work {
+        .Scalar => ("SELECT id FROM authors WHERE id = ?", db.LOOKUP_ID_SQL),
+        .Lookup => ("SELECT id, name, bio FROM authors WHERE id = ?", db.GET_AUTHOR_SQL),
+        .Page32 => ("SELECT id, name, bio FROM authors WHERE id >= ? ORDER BY id LIMIT 32", db.PAGE_AUTHORS_SQL),
+        .Scan1024 => ("SELECT id, name, bio FROM authors ORDER BY id", db.ALL_AUTHORS_SQL),
+        .Update => ("UPDATE authors SET bio = ? WHERE id = ?", db.UPDATE_BIO_SQL),
+        .Insert => ("INSERT INTO authors (name, bio) VALUES (?, ?) RETURNING id, name, bio", db.INSERT_AUTHOR_SQL),
+    }
+    assert text == generated
+    text.clone()
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Author {
+    id: i64
+    name: str
+    bio: Option<str>
+}
+
+priv fn fingerprint(id: i64, name: str, bio: Option<str>) -> u64 {
+    let n: u64 = if bio is .Some(s) { s.len() + 1 } else { 0 }
+    id.to_u64() * 131 + name.len() * 17 + n
+}
+
+priv fn consume(row: Author) -> u64 {
+    fingerprint(row.id, row.name, row.bio)
+}
+
+priv fn consume_all(rows: Vec<Author>) -> u64 {
+    let sum: u64 = 0
+    for row in rows { sum += consume(row) }
+    sum
+}
+
+priv fn consume_generated(row: db.Author) -> u64 {
+    fingerprint(row.id, row.name, row.bio)
+}
+
+priv fn consume_generated_all(rows: Vec<db.Author>) -> u64 {
+    let sum: u64 = 0
+    for row in rows { sum += consume_generated(row) }
+    sum
+}
+
+/// Baseline 1: the standard typed SQL API with an ordinary derived row.
+priv fn typed(work: Work, id: i64, text: str, stmt: sql.Stmt, cached: bool) -> u64 needs { sql.Db } fails { sql.Error } {
+    if cached {
+        return match work {
+            .Scalar => stmt.scalar<i64>([sql.int(id)])?.to_u64(),
+            .Lookup => consume(stmt.query_one<Author>([sql.int(id)])?),
+            .Page32 => consume_all(stmt.query_as<Author>([sql.int(id)])?),
+            .Scan1024 => consume_all(stmt.query_as<Author>([])?),
+            .Update => stmt.exec([sql.text(NEW_BIO), sql.int(id)])?.to_u64(),
+            .Insert => consume(stmt.returning_one<Author>([sql.text(NEW_NAME), sql.text(NEW_BIO)])?),
+        }
+    }
+    match work {
+        .Scalar => sql.scalar<i64>(text, [sql.int(id)])?.to_u64(),
+        .Lookup => consume(sql.query_one<Author>(text, [sql.int(id)])?),
+        .Page32 => consume_all(sql.query_as<Author>(text, [sql.int(id)])?),
+        .Scan1024 => consume_all(sql.query_as<Author>(text, [])?),
+        .Update => sql.exec(text, [sql.text(NEW_BIO), sql.int(id)])?.to_u64(),
+        .Insert => consume(sql.returning_one<Author>(text, [sql.text(NEW_NAME), sql.text(NEW_BIO)])?),
+    }
+}
+
+/// Baseline 2: call the driver directly, with positional row decoding.
+priv fn decode(r: sql.Record) -> Author fails { sql.Error } {
+    if r.vals.len() != 3 { fail sql.Error.Decode }
+    Author {
+        id: sql.FromVal.from_val(r.vals[0])?,
+        name: sql.FromVal.from_val(r.vals[1])?,
+        bio: sql.FromVal.from_val(r.vals[2])?,
+    }
+}
+
+priv fn manual(work: Work, id: i64, text: str, key: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let result = match work {
+        .Update => sql.Db.run(.Auto, .Exec, text, [sql.text(NEW_BIO), sql.int(id)], key)?,
+        .Insert => sql.Db.run(.Auto, .Returning, text, [sql.text(NEW_NAME), sql.text(NEW_BIO)], key)?,
+        .Scan1024 => sql.Db.run(.Auto, .Query, text, [], key)?,
+        _ => sql.Db.run(.Auto, .Query, text, [sql.int(id)], key)?,
+    }
+    if work == .Update {
+        let .Exec { changes } = result else { fail sql.Error.Internal }
+        return changes.to_u64()
+    }
+    let .Rows { rows } = result else { fail sql.Error.Internal }
+    if work == .Page32 || work == .Scan1024 {
+        let out: Vec<Author> = Vec.with_capacity(rows.items.len())
+        for record in rows.items { out.push(decode(record)?) }
+        return consume_all(out)
+    }
+    let .Some(record) = rows.items.get_view(0) else { fail sql.Error.NotFound }
+    if work == .Scalar {
+        if record.vals.len() != 1 { fail sql.Error.Decode }
+        let value: i64 = sql.FromVal.from_val(record.vals[0])?
+        return value.to_u64()
+    }
+    consume(decode(record)?)
+}
+
+priv fn generated(work: Work, id: i64) -> u64 needs { sql.Db } fails { sql.Error } {
+    match work {
+        .Scalar => db.lookup_id(id)?.to_u64(),
+        .Lookup => consume_generated(db.get_author(id)?),
+        .Page32 => consume_generated_all(db.page_authors(id)?),
+        .Scan1024 => consume_generated_all(db.all_authors()?),
+        .Update => db.update_bio(db.UpdateBioParams { id, bio: .Some(NEW_BIO) })?.to_u64(),
+        .Insert => consume_generated(db.insert_author(db.InsertAuthorParams { name: NEW_NAME, bio: .Some(NEW_BIO) })?),
+    }
+}
+
+priv fn input_id(work: Work, i: u64) -> i64 {
+    let span = if work == .Page32 { N - 31 } else { N }
+    (1 + (i*37) % span).to_i64()
+}

@@ -1,0 +1,225 @@
+namespace study
+
+priv const ORIGIN: str = "http://localhost:3000"
+priv const TASKS: u64 = 128
+priv const TITLE: str = "Buy coffee ☕ and send the invoice"
+priv const EDIT: str = "Send the revised invoice by Friday"
+
+@derive(Copy, Eq, Show)
+priv enum TodoCase { Get, Count, All, Active, Completed, Toggle, Lifecycle, Dashboard }
+
+priv fn todo_setup() -> str {
+    let script = "$SCHEMA_SQL;\nBEGIN IMMEDIATE;\n"
+    for i in 1..=TASKS {
+        script.push("INSERT INTO todos(title, completed, ord) VALUES ('Task $i — project ${i % 9}', ${bit(i % 3 == 0)}, ${(i * 43) % 31});\n")
+    }
+    script.push("COMMIT;")
+    script
+}
+
+priv fn from_generated(move r: todos.Todo) -> Todo {
+    let todos.Todo { id, title, completed, ord } = move r
+    todo_from_row(TodoRow { id, title: move title, completed, ord }, ORIGIN)
+}
+
+priv fn migrated_list(mut q: todos.SqliteQueries, filter: Filter) -> Vec<Todo>
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let rows = match filter {
+        .All => q.list_all()?,
+        .Active => q.list_active()?,
+        .Completed => q.list_completed()?,
+    }
+    let out: Vec<Todo> = Vec.with_capacity(rows.len())
+    for r in move rows { out.push(from_generated(move r)) }
+    out
+}
+
+priv fn migrated_get(mut q: todos.SqliteQueries, id: i64) -> Option<Todo>
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let r = q.get_todo(id) catch { sql.Error.NotFound => return .None, _ => ? }
+    .Some(from_generated(move r))
+}
+
+priv fn migrated_create(mut q: todos.SqliteQueries, title: str, done: bool, order: i64) -> Todo
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    from_generated(q.create_todo(todos.CreateTodoParams { title: title.clone(), completed: done, ord: order })?)
+}
+
+priv fn hash_todo(h: u64, item: Todo) -> u64 {
+    let v = mix(mix(mix(h, item.id.to_u64()), item.order.to_u64()), bit(item.completed))
+    std.hash.wyhash(item.url, std.hash.wyhash(item.title, v))
+}
+
+priv fn hash_list(rows: Vec<Todo>) -> u64 {
+    let h = rows.len()
+    for row in rows { h = hash_todo(h, row) }
+    h
+}
+
+priv fn hash_one(row: Option<Todo>) -> u64 {
+    if row is .Some(v) { return hash_todo(1, v) }
+    0
+}
+
+priv fn original_todo(work: TodoCase, i: u64) -> u64 needs { sql.Db } fails { sql.Error } {
+    let id = (1 + (i*37) % TASKS).to_i64()
+    match work {
+        .Get => hash_one(get_todo(if i % 8 == 0 { 0i64 } else { id }, ORIGIN)?),
+        .Count => count_left()?.to_u64(),
+        .All => hash_list(list_todos(.All, ORIGIN)?),
+        .Active => hash_list(list_todos(.Active, ORIGIN)?),
+        .Completed => hash_list(list_todos(.Completed, ORIGIN)?),
+        .Toggle => {
+            let .Some(cur) = get_todo(id, ORIGIN)? else { fail sql.Error.NotFound }
+            original_toggle(!cur.completed, id)?
+            hash_todo(count_left()?.to_u64(), cur)
+        }
+        .Lifecycle => {
+            let created = create_todo(TITLE, false, id, ORIGIN)?
+            let .Some(cur) = get_todo(created.id, ORIGIN)? else { fail sql.Error.NotFound }
+            original_patch(EDIT, true, id+1, cur.id)?
+            let .Some(patched) = get_todo(cur.id, ORIGIN)? else { fail sql.Error.NotFound }
+            let deleted = original_delete(cur.id)?
+            hash_todo(hash_todo(hash_todo(deleted.to_u64(), created), cur), patched)
+        }
+        .Dashboard => {
+            let f = filter_for(i)
+            let rows = list_todos(f, ORIGIN)?
+            mix(hash_list(rows), count_left()?.to_u64())
+        }
+    }
+}
+
+priv fn generated_todo(mut q: todos.SqliteQueries, work: TodoCase, i: u64) -> u64
+    needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let id = (1 + (i*37) % TASKS).to_i64()
+    match work {
+        .Get => hash_one(migrated_get(mut q, if i % 8 == 0 { 0i64 } else { id })?),
+        .Count => q.count_left()?.to_u64(),
+        .All => hash_list(migrated_list(mut q, .All)?),
+        .Active => hash_list(migrated_list(mut q, .Active)?),
+        .Completed => hash_list(migrated_list(mut q, .Completed)?),
+        .Toggle => {
+            let .Some(cur) = migrated_get(mut q, id)? else { fail sql.Error.NotFound }
+            q.toggle_todo(todos.ToggleTodoParams { completed: !cur.completed, id })?
+            hash_todo(q.count_left()?.to_u64(), cur)
+        }
+        .Lifecycle => {
+            let created = migrated_create(mut q, TITLE, false, id)?
+            let .Some(cur) = migrated_get(mut q, created.id)? else { fail sql.Error.NotFound }
+            q.patch_todo(todos.PatchTodoParams { title: EDIT, completed: true, ord: id+1, id: cur.id })?
+            let .Some(patched) = migrated_get(mut q, cur.id)? else { fail sql.Error.NotFound }
+            let deleted = q.delete_todo(cur.id)?
+            hash_todo(hash_todo(hash_todo(deleted.to_u64(), created), cur), patched)
+        }
+        .Dashboard => {
+            let f = filter_for(i)
+            let rows = migrated_list(mut q, f)?
+            mix(hash_list(rows), q.count_left()?.to_u64())
+        }
+    }
+}
+
+priv fn filter_for(i: u64) -> Filter {
+    match i % 3 { 0 => .All, 1 => .Active, _ => .Completed }
+}
+
+priv fn verify_todos(mut q: todos.SqliteQueries) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let all = list_todos(.All, ORIGIN)?
+    assert all.len() == TASKS
+    for filter in [Filter.All, Filter.Active, Filter.Completed] {
+        assert list_todos(filter, ORIGIN)? == migrated_list(mut q, filter)?
+    }
+    assert count_left()? == q.count_left()?
+    assert get_todo(0, ORIGIN)?.is_none() && migrated_get(mut q, 0)?.is_none()
+    for i in 1..=TASKS { assert get_todo(i.to_i64(), ORIGIN)? == migrated_get(mut q, i.to_i64())? }
+    let item = create_todo(TITLE, false, 3, ORIGIN)?
+    assert item == migrated_create(mut q, TITLE, false, 3)?
+    original_toggle(true, item.id)?
+    q.toggle_todo(todos.ToggleTodoParams { id: item.id, completed: true })?
+    let .Some(done) = migrated_get(mut q, item.id)? else { fail sql.Error.NotFound }
+    assert done.completed && get_todo(item.id, ORIGIN)? == .Some(done)
+    original_patch(EDIT, false, 4, item.id)?
+    q.patch_todo(todos.PatchTodoParams { title: EDIT, completed: false, ord: 4, id: item.id })?
+    let .Some(changed) = migrated_get(mut q, item.id)? else { fail sql.Error.NotFound }
+    assert !changed.completed && changed.order == 4 && changed.title == EDIT
+    assert get_todo(item.id, ORIGIN)? == .Some(changed)
+    assert original_delete(item.id)? == 1 && q.delete_todo(item.id)? == 1
+    assert original_delete(item.id)? == 0 && q.delete_todo(item.id)? == 0
+    assert get_todo(item.id, ORIGIN)?.is_none() && migrated_get(mut q, item.id)?.is_none()
+    assert all == migrated_list(mut q, .All)?
+}
+
+priv fn todo_sample(mut q: todos.SqliteQueries, work: TodoCase, n: u64, offset: u64, route: Route)
+    -> Sample needs { UpstreamTodos, sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    if route == .Upstream { return UpstreamTodos.sample(work, n, offset)? }
+    let h = 1u64
+    let before = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    if route == .Session {
+        for i in 0..n { h = mix(h, generated_todo(mut q, work, i+offset)? ^ i) }
+    } else {
+        for i in 0..n { h = mix(h, portable_todo(work, i+offset)? ^ i) }
+    }
+    let ns = std.perf.now_ns() - start
+    Sample { ns, allocs: std.perf.heap_allocs() - before, checksum: h }
+}
+
+priv fn todo_study(reverse: bool, smoke: bool, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+    fails { sql.Error, std.sys.IoError } {
+    let q = todos.SqliteQueries.open(db_path(root, "todos-session.db"))?
+    defer { assert todos.SqliteQueries.close(move q) }
+    let setup = todo_setup()
+    if !root.is_empty() { q.exec_script("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL")? }
+    q.exec_script(setup)?
+    if root.is_empty() {
+        provide { sql.sqlite.Memory } { upstream_study(mut q, setup, reverse, smoke, root)? }
+    } else {
+        let path = db_path(root, "todos-upstream.db")
+        provide { sql.sqlite.Open(path, .{}) } { upstream_study(mut q, setup, reverse, smoke, root)? }
+    }
+}
+
+priv fn upstream_study(mut q: todos.SqliteQueries, setup: str, reverse: bool, smoke: bool, root: str)
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    sql.exec_script(setup)?
+    verify_todos(mut q)?
+    provide { OriginalPool } {
+        if root.is_empty() {
+            provide { sql.sqlite.Memory } { bench_todos(mut q, setup, reverse, smoke, false)? }
+        } else {
+            let path = db_path(root, "todos-portable.db")
+            provide { sql.sqlite.Open(path, .{}) } { bench_todos(mut q, setup, reverse, smoke, true)? }
+        }
+    }
+    verify_todos(mut q)?
+}
+
+priv fn bench_todos(mut q: todos.SqliteQueries, setup: str, reverse: bool, smoke: bool, files: bool)
+    needs { UpstreamTodos, sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    sql.exec_script(setup)?
+    verify_portable_todos(mut q)?
+    let cases: Vec<TodoCase> = [.Get, .Count, .All, .Active, .Completed, .Toggle, .Lifecycle, .Dashboard]
+    for j in 0..cases.len() {
+        let work = cases[if reverse { cases.len()-j-1 } else { j }]
+        let n = if work == .Toggle { 2*TASKS } else if smoke { 8u64 } else { match work {
+            .Get => 4096u64,
+            .Count => 1024u64,
+            .Lifecycle => if files { 32u64 } else { 256u64 },
+            _ => 96u64,
+        } }
+        let rounds = if smoke { 2u64 } else { ROUNDS }
+        for r in 0..=rounds {
+            let sequence = order(r, reverse)
+            // An even number of full passes restores the completion flags.
+            let count = if r == 0 && work != .Toggle { std.num.min(n, 64u64) } else { n }
+            let samples = [Sample {}, Sample {}, Sample {}]
+            for p in 0..3 {
+                let route = route_at(sequence, p)
+                samples[slot(route)] = todo_sample(mut q, work, count, 17*r, route)?
+            }
+            record_three(files, "TodoBackend", "$work".replace("TodoCase.", ""), r, sequence, count, samples)?
+        }
+    }
+    verify_portable_todos(mut q)?
+}

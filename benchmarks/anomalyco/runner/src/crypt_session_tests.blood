@@ -1,0 +1,21 @@
+namespace study
+
+test "Crypt SQLite recovers cached statements after constraint failures and rollback" {
+    provide { sqlite.SqliteSys } {
+        let q = mail.SqliteQueries.open(":memory:")?
+        defer { assert mail.SqliteQueries.close(move q) }
+        q.exec_script("CREATE TABLE mailboxes(id TEXT PRIMARY KEY, account TEXT, name TEXT, role TEXT, ordinal INTEGER)")?
+        let first = mail.InsertBoxParams { id: "1", account: "a", name: "One" }
+        q.insert_box(first)?
+        assert (try q.insert_box(first)).err() == .Some(.UniqueViolation)
+        q.exec_script("BEGIN IMMEDIATE")?
+        let second = mail.InsertBoxParams { id: "2", account: "a", name: "Two" }
+        q.insert_box(second)?
+        assert q.account_boxes("a")?.len() == 2
+        q.exec_script("ROLLBACK")?
+        let key = mail.CustomNameParams { id: "2", account: "a" }
+        assert (try q.custom_name(key)).err() == .Some(.NotFound)
+        q.insert_box(second)?
+        assert q.custom_name(key)? == "Two"
+    }
+}

@@ -1,0 +1,190 @@
+namespace bloodqlc
+
+priv struct Query {
+    name: str
+    command: str
+    source: str
+    line: u64
+    original: str
+    sql: str
+    params: Vec<Column>
+    fields: Vec<Column>
+    model: str
+    writes: bool
+}
+
+priv fn matching_model(db: Catalog, fields: Vec<Column>) -> str {
+    if fields.len() < 2 { return "" }
+    let idx = table_index(db, fields[0].table)
+    if idx == db.tables.len() { return "" }
+    let table = db.tables[idx]
+    if fields.len() != table.columns.len() { return "" }
+    for i in 0..fields.len() {
+        let c = table.columns[i]
+        let f = fields[i]
+        if f.table != table.name || c.name != f.name || c.typ != f.typ || c.nullable != f.nullable { return "" }
+    }
+    table.name.clone()
+}
+
+priv fn check_clauses(scope: Scope, ts: Vec<Token>, begin: u64, end: u64, fields: Vec<Column>) fails { Diagnostic } {
+    let i = begin
+    while i < end {
+        let pos = seek(ts, i, end, ["on", "where", "order", "group", "having", "set", "limit", "offset"])
+        if pos == end { break }
+        let v = at(ts, pos)
+        i = pos + 1
+        if v == "on" && among(at(ts, i), ["conflict", "duplicate"]) { continue }
+        if v == "order" || v == "group" {
+            if at(ts, i) != "by" { fail problem("expected BY after $v") }
+            i += 1
+        }
+        let stop = seek(ts, i, end, ["where", "order", "group", "having", "limit", "offset", "from",
+            "returning", "join", "left", "right", "inner", "full", "cross", "for", "window", "fetch"])
+        if i >= stop || comparison(at(ts, stop-1)) || among(at(ts, stop-1), ["and", "or", ",", "is", "not"]) {
+            fail problem("incomplete $v clause")
+        }
+        if v == "set" {
+            for p in comma_parts(ts, i, stop)? {
+                if seek(ts, p.start, p.end, ["="]) == p.end { fail problem("expected assignment in SET") }
+            }
+        }
+        if v == "order" || v == "group" || v == "having" {
+            validate_refs(scope, ts, i, stop, fields)?
+        } else { validate_refs(scope, ts, i, stop, [])? }
+        i = stop
+    }
+}
+
+priv fn analyze(db: Catalog, ts: Vec<Token>, start: u64, end: u64, mut plan: Plan, depth: u64, parents: Vec<Relation> = []) -> (Vec<Column>, bool) fails { Diagnostic } {
+    if depth > 64 { fail problem("query nesting exceeds 64") }
+    if at(ts, start) == "with" {
+        let local = db.clone()
+        let pos = start+1
+        while pos < end {
+            let name = expect_name(ts, pos)?
+            pos += 1
+            let columns: Vec<str> = []
+            if at(ts, pos) == "(" {
+                let close = close_at(ts, pos)
+                for p in comma_parts(ts, pos+1, close)? { columns.push(expect_name(ts, p.start)?) }
+                pos = close+1
+            }
+            if at(ts, pos) != "as" || at(ts, pos+1) != "(" { fail problem("expected AS (...) for CTE '$name'") }
+            let close = close_at(ts, pos+1)
+            let (cols, _) = analyze(local, ts, pos+2, close, mut plan, depth+1, parents)?
+            if !columns.is_empty() && cols.len() != columns.len() { fail problem("wrong column count for '$name'") }
+            for j in 0..cols.len() {
+                cols[j].table = name.clone()
+                if !columns.is_empty() { cols[j].name = columns[j].clone() }
+            }
+            local.tables.push(Table { name: name.clone(), columns: move cols })
+            pos = close+1
+            if at(ts, pos) != "," { break }
+            pos += 1
+        }
+        return analyze(local, ts, pos, end, mut plan, depth+1, parents)?
+    }
+    let union = seek(ts, start, end, ["union", "except", "intersect"])
+    if union < end {
+        let (cols, writes) = analyze(db, ts, start, union, mut plan, depth+1, parents)?
+        let rhs = if at(ts, union+1) == "all" { union+2 } else { union+1 }
+        let (other, _) = analyze(db, ts, rhs, end, mut plan, depth+1, parents)?
+        if cols.len() != other.len() { fail problem("different column counts in compound query") }
+        return (move cols, writes)
+    }
+    let scope = relations(db, ts, start, end, mut plan, depth)?
+    scope.parents = parents.clone()
+    let pos = start
+    while pos < end {
+        if at(ts, pos) != "(" || !among(at(ts, pos+1), ["select", "with"]) {
+            pos += 1
+            continue
+        }
+        let close = close_at(ts, pos)
+        if !scope.nested.contains(pos) {
+            let visible = scope.relations.clone()
+            for parent in parents { visible.push(parent.clone()) }
+            let (cols, _) = analyze(db, ts, pos+1, close, mut plan, depth+1, visible)?
+            scope.nested.insert(pos, move cols)
+        }
+        pos = close+1
+    }
+    infer_params(scope, ts, start, end, mut plan)?
+    let writes = scope.verb != "select"
+    let fields: Vec<Column> = []
+    let returning = seek(ts, start, end, ["returning"])
+    if writes {
+        if scope.verb == "update" && seek(ts, start, end, ["set"]) == end { fail problem("UPDATE requires SET") }
+        if returning < end { fields = project(db, scope, ts, returning+1, end, mut plan)? }
+    } else {
+        let stop = seek(ts, start+1, end, ["from", "where", "limit", "order", "group", "having", "offset", "for"])
+        fields = project(db, scope, ts, start+1, stop, mut plan)?
+    }
+    check_clauses(scope, ts, start+1, returning, fields)?
+    (move fields, writes)
+}
+
+priv fn compile_query(db: Catalog, stmt: Statement) -> Query fails { Diagnostic } {
+    let ts = macros(stmt.tokens)?
+    let plan = bind_slots(ts, db.engine)?
+    infer_calls(db, ts, mut plan)?
+    let (fields, writes) = analyze(db, ts, 0, ts.len(), mut plan, 0)?
+    if is_batch(stmt.command) {
+        if plan.params.is_empty() { fail problem("batch queries require parameters") }
+        if stmt.command == ":copyfrom" && at(ts, 0) != "insert" { fail problem(":copyfrom requires INSERT") }
+        for p in plan.params { if p.slice { fail problem("batch queries cannot use sqlc.slice") } }
+    }
+    let rows = among(stmt.command, [":one", ":many", ":batchone", ":batchmany"])
+    if rows && fields.is_empty() { fail problem("${stmt.command} requires SELECT or RETURNING") }
+    if !rows && !fields.is_empty() { fail problem("${stmt.command} cannot return rows") }
+    let sql = expand(stmt.sql, plan)?
+    if stmt.command == ":execlastid" {
+        if db.engine != "sqlite" || !among(at(ts, 0), ["insert", "replace"]) {
+            fail problem(":execlastid requires a SQLite INSERT or REPLACE")
+        }
+        sql.push("\nRETURNING rowid")
+    }
+    let params = plan.params.clone()
+    for i in 0..params.len() {
+        if params[i].name.is_empty() { params[i].name = "column_${i+1}" }
+        if params[i].typ.is_empty() { params[i].typ = "any" }
+    }
+    let model = matching_model(db, fields)
+    Query {
+        name: stmt.name.clone(), command: stmt.command.clone(), source: stmt.path.clone(), line: stmt.line,
+        original: stmt.sql.clone(), sql: move sql, fields: move fields, params: move params, model: move model, writes,
+    }
+}
+
+priv fn create_view(mut db: Catalog, ts: Vec<Token>, start: u64) fails { Diagnostic } {
+    let (name, pos) = qualified(ts, start)?
+    if at(ts, pos) != "as" { fail problem("expected AS after view name") }
+    let plan = Plan {}
+    let (cols, _) = analyze(db, ts, pos+1, ts.len(), mut plan, 0)?
+    // A view can duplicate rows, even if it directly projects a primary key.
+    for col in mut cols {
+        col.table = name.clone()
+        col.integer_key = false
+    }
+    db.tables.push(Table { name: name.clone(), columns: move cols })
+}
+
+test "compile CRUD, join, CTE and nullable macros" {
+    let db = Catalog { engine: "postgresql" }
+    for stmt in statements("schema", "create table users (id bigserial primary key, name text not null, bio text); create table posts (user_id bigint, title text not null)", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    let source = "-- name: Add :one\ninsert into users(name, bio) values (@name, sqlc.narg(bio)) returning *;\n-- name: List :many\nselect u.id, p.title from users u left join posts p on p.user_id = u.id where u.id = $1;\n-- name: Active :many\nwith active as (select id from users where name = @name) select * from active;"
+    let all = statements("q", source, db.engine, true)?
+    let add = compile_query(db, all[0])?
+    assert add.sql == r"insert into users(name, bio) values ($1, $2) returning id, name, bio"
+    assert add.params[1].nullable
+    assert add.model == "users"
+    let list = compile_query(db, all[1])?
+    assert list.fields[1].nullable
+    assert list.params[0].typ == "bigserial"
+    let active = compile_query(db, all[2])?
+    assert active.params[0].typ == "text"
+    assert active.sql.ends_with("select id from active")
+}

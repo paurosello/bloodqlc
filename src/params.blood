@@ -1,0 +1,220 @@
+namespace bloodqlc
+
+priv struct Edit {
+    start: u64
+    end: u64
+    text: str
+}
+
+priv struct Plan {
+    edits: Vec<Edit> = []
+    params: Vec<Column> = []
+    slots: Map<u64, u64> = Map.new()
+    forced_null: Set<u64> = Set.new()
+}
+
+priv fn expand(sql: str, plan: Plan) -> str fails { Diagnostic } {
+    let edits = plan.edits.clone()
+    edits.sort_by { a, b => a.start.cmp(b.start) }
+    let out = ""
+    let pos: u64 = 0
+    for e in edits {
+        if e.start < pos || e.end > sql.len() { fail problem("overlapping SQL rewrites") }
+        out.push(sql[pos..e.start])
+        out.push(e.text)
+        pos = e.end
+    }
+    out.push(sql[pos..sql.len()])
+    out
+}
+
+priv fn macros(ts: Vec<Token>) -> Vec<Token> fails { Diagnostic } {
+    let out: Vec<Token> = []
+    let i: u64 = 0
+    while i < ts.len() {
+        let t = ts[i].clone()
+        if at(ts, i) == "sqlc" && at(ts, i+1) == "." {
+            let op = at(ts, i+2)
+            if !among(op, ["arg", "narg", "slice", "embed"]) { fail problem("unknown sqlc macro '$op'") }
+            if at(ts, i+3) != "(" || at(ts, i+5) != ")" || !valid_ident(ts[i+4].value) {
+                fail problem("expected a name in sqlc.$op()")
+            }
+            t.macro_name = op.clone()
+            t.kind = if op == "embed" { .Quoted } else { .Bind }
+            t.value = ts[i+4].value.clone()
+            t.end = ts[i+5].end
+            i += 5
+        }
+        out.push(move t)
+        i += 1
+    }
+    out
+}
+
+priv fn numbered(t: Token) -> u64 fails { Diagnostic } {
+    if !t.macro_name.is_empty() || t.value.len() < 2 || !std.text.is_ascii_digit(t.value.byte(1)) { return 0 }
+    let n = std.num.parse_u64(t.value[1..t.value.len()]) ?? 0
+    if n == 0 || n > 65535 { fail problem("invalid parameter '${t.value}'") }
+    n
+}
+
+/// Reserve explicit positions before assigning named arguments, including
+/// positions which appear later in the statement than their first macro.
+priv fn bind_slots(ts: Vec<Token>, engine: str) -> Plan fails { Diagnostic } {
+    let plan = Plan {}
+    let used: Set<u64> = Set.new()
+    let names: Map<str, u64> = Map.new()
+    let max: u64 = 0
+    for t in ts {
+        if t.kind == .Bind { max = std.num.max(max, numbered(t)?) }
+    }
+    if max > ts.len() { fail problem("missing positional parameter") }
+    let next = if engine == "postgresql" { max } else { 0 }
+    for i in 0..ts.len() {
+        let t = ts[i]
+        if t.kind != .Bind { continue }
+        let num = numbered(t)?
+        let name = ""
+        if !t.macro_name.is_empty() { name = t.value.clone() }
+        else if num == 0 && t.value != "?" { name = t.value[1..t.value.len()].clone() }
+        if engine == "postgresql" && t.macro_name == "slice" { fail problem("use ANY with an array parameter on PostgreSQL") }
+        if engine == "mysql" && (num > 0 || (t.macro_name.is_empty() && t.value != "?")) {
+            fail problem("MySQL expects ? or sqlc.arg() parameters")
+        }
+        let slot = num
+        if slot == 0 && !name.is_empty() && engine != "mysql" { slot = names.get(name) ?? 0 }
+        if slot == 0 {
+            next += 1
+            slot = next
+            if !name.is_empty() { names.insert(name.clone(), slot) }
+        }
+        next = std.num.max(next, slot)
+        if plan.params.len() < slot {
+            plan.params.reserve(slot - plan.params.len())
+            while plan.params.len() < slot { plan.params.push(Column { name: "", typ: "" }) }
+        }
+        let idx = slot - 1
+        if used.contains(idx) && plan.params[idx].slice != (t.macro_name == "slice") {
+            fail problem("cannot use '$name' as both a slice and a scalar")
+        }
+        plan.slots.insert(i, idx)
+        let _ = used.insert(idx)
+        if t.macro_name == "narg" { let _ = plan.forced_null.insert(idx) }
+        if !name.is_empty() {
+            plan.params[idx].name = name.clone()
+            plan.params[idx].slice = t.macro_name == "slice"
+            let text = if engine == "postgresql" { r"$" }
+                else if engine == "sqlite" { "?$slot" } else { "?" }
+            if engine == "postgresql" { text.push("$slot") }
+            plan.edits.push(Edit { start: t.start, end: t.end, text: move text })
+        }
+    }
+    for idx in 0..plan.params.len() {
+        if !used.contains(idx) { fail problem("missing parameter ${idx+1}") }
+    }
+    plan
+}
+
+priv fn assign(mut plan: Plan, i: u64, col: Column) fails { Diagnostic } {
+    let .Some(idx) = plan.slots.lookup(i) else { return }
+    let p = plan.params[idx].clone()
+    if !p.typ.is_empty() && p.typ != col.typ {
+        fail problem("conflicting types for parameter ${idx+1}: ${p.typ} and ${col.typ}")
+    }
+    if p.name.is_empty() { p.name = col.name.clone() }
+    p.typ = col.typ.clone()
+    p.table = col.table.clone()
+    p.source_name = col.source_name.clone()
+    p.nullable = plan.forced_null.contains(idx) || col.nullable
+    plan.params[idx] = move p
+}
+
+priv fn insert_columns(scope: Scope, ts: Vec<Token>, start: u64, end: u64, mut plan: Plan) fails { Diagnostic } {
+    let table = scope.relations[0].table
+    let into = seek(ts, start, end, ["into"])
+    let (_, pos) = qualified(ts, into+1)?
+    let open = relation_end(ts, pos, end)
+    let cols: Vec<Column> = []
+    let after = open
+    if at(ts, open) == "(" {
+        after = close_at(ts, open) + 1
+        for p in comma_parts(ts, open+1, after-1)? {
+            cols.push(column_at(scope, ts, p.start)?)
+        }
+    } else { cols = table.columns.clone() }
+    if at(ts, after) == "default" || at(ts, after) == "select" { return }
+    if at(ts, after) != "values" { fail problem("expected VALUES or SELECT after INSERT target") }
+    let row = after + 1
+    while row < end && at(ts, row) == "(" {
+        let close = close_at(ts, row)
+        let values = comma_parts(ts, row+1, close)?
+        if values.len() != cols.len() { fail problem("INSERT has ${cols.len()} columns and ${values.len()} values") }
+        for j in 0..values.len() {
+            for i in values[j].start..values[j].end {
+                if ts[i].kind == .Bind && at(ts, i+1) != "::" { assign(mut plan, i, cols[j])? }
+            }
+        }
+        if at(ts, close+1) != "," { return }
+        row = close + 2
+    }
+    fail problem("expected parenthesized VALUES list")
+}
+
+priv fn comparison(v: str) -> bool {
+    among(v, ["=", "==", "<", ">", "<=", ">=", "!=", "<>", "like", "ilike", "glob", "in", "between", "+", "-", "*", "/"])
+}
+
+priv fn infer_params(scope: Scope, ts: Vec<Token>, start: u64, end: u64, mut plan: Plan) fails { Diagnostic } {
+    if scope.verb == "insert" || scope.verb == "replace" { insert_columns(scope, ts, start, end, mut plan)? }
+    let skip: u64 = 0
+    for i in start..end {
+        if i < skip { continue }
+        if scope.nested.contains(i) { skip = close_at(ts, i)+1; continue }
+        if ts[i].kind != .Bind { continue }
+        let idx = plan.slots.get(i) ?? plan.params.len()
+        if idx >= plan.params.len() { fail problem("unbound parameter") }
+        let prev = if i > 0 { at(ts, i-1) } else { "" }
+        let next = at(ts, i+1)
+        if next == "::" || (next == "as" && i >= 2 && at(ts, i-2) == "cast") {
+            let typ = expect_name(ts, i+2)?
+            if at(ts, i+3) == "[" && at(ts, i+4) == "]" { typ.push("[]") }
+            assign(mut plan, i, Column { name: "column_${idx+1}", typ: move typ })?
+        } else if prev == "limit" || prev == "offset" {
+            assign(mut plan, i, Column { name: prev.clone(), typ: "int" })?
+        } else if prev == "(" && i >= 4 && among(at(ts, i-2), ["any", "all", "some"]) && comparison(at(ts, i-3)) {
+            let item = column_at(scope, ts, i-4)?
+            item.typ.push("[]")
+            item.nullable = false
+            assign(mut plan, i, item)?
+        } else if i >= 2 && comparison(prev) && identifier(ts[i-2]) {
+            let column = if i >= 3 && at(ts, i-2) == "not" { i-3 } else { i-2 }
+            assign(mut plan, i, column_at(scope, ts, column)?)?
+        } else if comparison(next) && i+2 < end && identifier(ts[i+2]) {
+            let j = if at(ts, i+3) == "." { i+4 } else { i+2 }
+            assign(mut plan, i, column_at(scope, ts, j)?)?
+        } else if i >= 3 && prev == "(" && at(ts, i-2) == "in" {
+            let column = if i >= 4 && at(ts, i-3) == "not" { i-4 } else { i-3 }
+            assign(mut plan, i, column_at(scope, ts, column)?)?
+        } else if plan.params[idx].typ.is_empty() {
+            // Search within a function or assignment, e.g. SET x = coalesce(@x, x).
+            let j = i
+            while j > start + 1 {
+                j -= 1
+                if among(at(ts, j), ["where", "set", "from", "select", "or"]) { break }
+                if comparison(at(ts, j)) && identifier(ts[j-1]) {
+                    assign(mut plan, i, column_at(scope, ts, j-1)?)?
+                    break
+                }
+            }
+        }
+    }
+}
+
+test "bind macros without touching string literals" {
+    let src = r"select '@literal', @id, sqlc.arg(id), $1, sqlc.narg(name)"
+    let ts = macros(lex(src, "postgresql")?)?
+    let plan = bind_slots(ts, "postgresql")?
+    assert plan.params.len() == 3
+    assert plan.forced_null.contains(2)
+    assert expand(src, plan)? == r"select '@literal', $2, $2, $1, $3"
+}

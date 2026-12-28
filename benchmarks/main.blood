@@ -1,0 +1,142 @@
+namespace compare
+
+priv const ROUNDS: u64 = 18
+priv const TARGET_NS: u64 = 15_000_000
+
+@derive(Copy)
+priv struct Sample {
+    elapsed: u64
+    allocations: u64
+    checksum: u64
+}
+
+priv fn seed(schema: str) needs { sql.Db } fails { sql.Error } {
+    sql.exec_script(schema)?
+    let tx = sql.Db.begin(.Immediate)?
+    let stmt = sql.frag("INSERT INTO authors (id, name, bio) VALUES (?, ?, ?)").prepare()?
+    provide { sql.InTx(tx) } {
+        for id in 1..=N {
+            let name = "Author $id"
+            let bio = if id % 4 == 0 { sql.null() } else { sql.text("A longer biography for author $id, stored out of line.") }
+            let _ = stmt.exec([sql.int(id.to_i64()), sql.text(name), move bio])?
+        }
+    }
+    sql.Db.commit(tx)?
+}
+
+priv fn verify() needs { sql.Db } fails { sql.Error } {
+    let rows = sql.query_as<Author>(statement(.Scan1024), [])?
+    let generated_rows = db.all_authors()?
+    assert rows.len() == N && generated_rows.len() == N
+    for i in 0..N {
+        assert rows[i].id == generated_rows[i].id
+        assert rows[i].name == generated_rows[i].name
+        assert rows[i].bio == generated_rows[i].bio
+    }
+    assert db.page_authors(5)?.len() == 32
+    assert db.lookup_id(17)? == 17
+    let tx = sql.Db.begin(.Immediate)?
+    provide { sql.InTx(tx) } {
+        let added = db.insert_author(db.InsertAuthorParams { name: NEW_NAME, bio: .Some(NEW_BIO) })?
+        assert added.id == N.to_i64()+1
+        assert added.name == NEW_NAME && added.bio == .Some(NEW_BIO)
+        assert db.update_bio(db.UpdateBioParams { id: 4, bio: .Some(NEW_BIO) })? == 1
+        assert sql.query_one<Author>(statement(.Lookup), [sql.int(4)])?.bio == .Some(NEW_BIO)
+    }
+    sql.Db.rollback(tx)?
+    assert db.get_author(4)?.bio.is_none()
+    assert sql.scalar<i64>("SELECT count(*) FROM authors", [])? == N.to_i64()
+}
+
+priv fn timed(path: Path, work: Work, text: str, stmt: sql.Stmt, cached: bool, n: u64) -> Sample needs { sql.Db } fails { sql.Error } {
+    let key: u64 = if cached { stmt.id() } else { 0 }
+    let checksum: u64 = 0
+    let allocs = std.perf.heap_allocs()
+    let start = std.perf.now_ns()
+    match path {
+        .Inline => {
+            for i in 0..n { checksum += literal_sql(work, input_id(work, i))? }
+        }
+        .Typed => {
+            for i in 0..n { checksum += typed(work, input_id(work, i), text, stmt, cached)? }
+        }
+        .Manual => {
+            for i in 0..n { checksum += manual(work, input_id(work, i), text, key)? }
+        }
+        .Generated => {
+            for i in 0..n { checksum += generated(work, input_id(work, i))? }
+        }
+    }
+    let elapsed = std.perf.now_ns() - start
+    Sample { elapsed, allocations: std.perf.heap_allocs() - allocs, checksum }
+}
+
+priv fn measure(path: Path, work: Work, text: str, stmt: sql.Stmt, cached: bool, n: u64) -> Sample needs { sql.Db } fails { sql.Error } {
+    if work != .Update && work != .Insert { return timed(path, work, text, stmt, cached, n)? }
+    // Roll back after each write batch so every path sees the same rows,
+    // pages, and next rowid. BEGIN and ROLLBACK are outside the timed span.
+    let tx = sql.Db.begin(.Immediate)?
+    let sample = provide { sql.InTx(tx) } { timed(path, work, text, stmt, cached, n)? }
+    sql.Db.rollback(tx)?
+    sample
+}
+
+priv fn run_case(work: Work, cached: bool) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let text = statement(work)
+    let stmt = sql.frag(text).prepare()?
+    assert stmt.sql() == text
+    let orders: Vec<Vec<Path>> = [
+        [.Typed, .Manual, .Generated], [.Generated, .Manual, .Typed],
+        [.Manual, .Generated, .Typed], [.Typed, .Generated, .Manual],
+        [.Generated, .Typed, .Manual], [.Manual, .Typed, .Generated],
+    ]
+    let probe = measure(.Typed, work, text, stmt, cached, 4)?
+    assert probe.checksum == measure(.Manual, work, text, stmt, cached, 4)?.checksum
+    assert probe.checksum == measure(.Generated, work, text, stmt, cached, 4)?.checksum
+    let n: u64 = 4
+    while n < 65536 {
+        let time = measure(.Typed, work, text, stmt, cached, n)?.elapsed
+        if time >= TARGET_NS { break }
+        if work == .Update && n == N { break }
+        n *= 2
+    }
+    // One full untimed warmup batch per path, followed by balanced orders.
+    for path in orders[0] { let _ = measure(path, work, text, stmt, cached, n)? }
+    for round in 0..ROUNDS {
+        let checksum: u64 = 0
+        for position in 0..3 {
+            let path = orders[round % 6][position]
+            let sample = measure(path, work, text, stmt, cached, n)?
+            if position == 0 { checksum = sample.checksum }
+            assert sample.checksum == checksum
+            std.sys.Stdio.write_out("$cached,$work,$round,$position,$path,$n,${sample.elapsed},${sample.allocations},$checksum\n")?
+        }
+    }
+}
+
+priv fn suite(cached: bool, schema: str) needs { std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let cache: sql.StmtCache = if cached { .Lru { cap: 64 } } else { .Off }
+    provide { sql.sqlite.MemoryWith(stmt_cache: cache) } {
+        seed(schema)?
+        verify()?
+        let cases: Vec<Work> = [.Scalar, .Lookup, .Page32, .Scan1024, .Update, .Insert]
+        for work in cases { run_case(work, cached)? }
+        verify()?
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, sql.Error, bsqlite.Error } {
+    let schema = std.sys.Fs.read_text("schema.sql")?
+    if std.os.args().contains("--first") {
+        first_use(schema, std.os.args().contains("--reverse"))?
+        return
+    }
+    if !std.os.args().contains("--portable") {
+        compare_sessions(schema, std.os.args().contains("--reverse"), std.os.args().contains("--smoke"))?
+        return
+    }
+    std.sys.Stdio.write_out("cached,work,round,position,path,iterations,elapsed_ns,allocations,checksum\n")?
+    let first = !std.os.args().contains("--reverse")
+    suite(first, schema)?
+    suite(!first, schema)?
+}

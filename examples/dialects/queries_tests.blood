@@ -1,0 +1,85 @@
+namespace dialects
+
+priv fn ticket_rows() -> sql.Rows {
+    sql.Rows {
+        columns: ["id", "status", "labels", "watchers"],
+        items: [
+            sql.Record { vals: [sql.int(4), sql.text("in-progress"), sql.text(r#"{"a,b","\"x\"","NULL","ü\\a"}"#), sql.text("{2,3}")] },
+            sql.Record { vals: [sql.int(5), sql.text("open"), sql.text("{}"), sql.null()] },
+        ],
+    }
+}
+
+test "PostgreSQL enum and array bindings" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_rows(ticket_rows())
+        let tickets = dialects.pg.list_tickets([4, 5])?
+        assert tickets[0].status == .InProgress
+        assert tickets[0].labels[1] == "\"x\""
+        assert tickets[0].labels[2] == "NULL"
+        assert tickets[0].labels[3] == "ü\\a"
+        assert tickets[1].labels.is_empty()
+        assert tickets[1].watchers.is_none()
+        sql.RecorderCtrl.push_rows(ticket_rows())
+        let same = dialects.pg.create_ticket(dialects.pg.CreateTicketParams {
+            status: tickets[0].status, labels: tickets[0].labels.clone(), watchers: tickets[0].watchers.clone(),
+        })?
+        assert same == tickets[0]
+        sql.RecorderCtrl.push_rows(ticket_rows())
+        let _ = dialects.pg.get_ticket(dialects.pg.GetTicketParams { status: .Closed, id: 4 })?
+        let calls = sql.RecorderCtrl.calls()
+        let .Query { params, .. } = calls[0] else { fail sql.Error.Usage }
+        assert params[0] == sql.text("{4,5}")
+        let .Returning { params: bound, .. } = calls[1] else { fail sql.Error.Usage }
+        assert bound[0] == sql.text("in-progress")
+        assert bound[1] == ticket_rows().items[0].vals[2]
+        assert bound[2] == sql.text("{2,3}")
+        let .Query { sql: statement, params: ordered } = calls[2] else { fail sql.Error.Usage }
+        assert statement.contains(r"status = $2 AND (id = $1 OR id = $1)")
+        assert ordered.len() == 2
+        assert ordered[0] == sql.int(4)
+        assert ordered[1] == sql.text("closed")
+    }
+}
+
+test "MySQL slice and positional arguments" {
+    provide { sql.Recorder(.Mysql) } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["price"], items: [sql.Record { vals: [sql.text("32.49")] }] })
+        assert dialects.mysql.get_prices([1, 2, 3])?[0] == "32.49"
+        sql.RecorderCtrl.push_exec(1)
+        let n = dialects.mysql.rename_product(dialects.mysql.RenameProductParams { description: "? ;", id: 3 })?
+        assert n == 1
+        let calls = sql.RecorderCtrl.calls()
+        let .Query { sql: statement, params } = calls[0] else { fail sql.Error.Usage }
+        assert statement.contains("IN (?, ?, ?)")
+        assert params.len() == 3
+        let .Exec { params: update, .. } = calls[1] else { fail sql.Error.Usage }
+        assert update[0] == sql.text("? ;")
+        assert update[1] == sql.int(3)
+    }
+}
+
+test "typed batches preserve input order" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_rows(ticket_rows())
+        let tickets = dialects.pg.get_tickets([4])?
+        assert tickets[0].status == .InProgress
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id"], items: [
+            sql.Record { vals: [sql.int(4)] }, sql.Record { vals: [sql.int(5)] },
+        ] })
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id"], items: [] })
+        let groups = dialects.pg.list_ids([.InProgress, .Closed])?
+        assert groups[0][1] == 5
+        assert groups[1].is_empty()
+        sql.RecorderCtrl.push_exec(1)
+        let counts = dialects.pg.change_status([dialects.pg.ChangeStatusParams { id: 4, status: .Closed }])?
+        assert counts[0] == 1
+        sql.RecorderCtrl.push_exec(1)
+        sql.RecorderCtrl.push_exec(1)
+        assert dialects.pg.import_tickets([
+            dialects.pg.ImportTicketsParams { status: .Open, labels: ["test"] },
+            dialects.pg.ImportTicketsParams { status: .Closed, labels: [] },
+        ])? == 2
+        assert dialects.pg.import_tickets([])? == 0
+    }
+}

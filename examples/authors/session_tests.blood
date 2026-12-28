@@ -1,0 +1,138 @@
+namespace authors
+
+test "SQLite session returns book IDs, ordered titles and nullable joined books" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        assert q.list_authors()?.is_empty()
+        assert q.author_books()?.is_empty()
+
+        let zoe = q.create_author(db.CreateAuthorParams { name: "Zoë", bio: .Some("") })?
+        let ada = q.create_author(db.CreateAuthorParams { name: "Ada's ?; --", bio: .None })?
+        assert zoe.bio == .Some("") && ada.bio.is_none()
+        let authors = q.list_authors()?
+        assert authors.len() == 2 && authors[0] == ada && authors[1] == zoe
+        let last = q.create_book(db.CreateBookParams { author_id: zoe.id, title: "Z" })?
+        let first = q.create_book(db.CreateBookParams { author_id: zoe.id, title: "A" })?
+        assert first > last && last > 0
+        assert q.titles(zoe.id)? == ["A", "Z"]
+        assert q.titles(ada.id)?.is_empty()
+        let joined = q.author_books()?
+        assert joined.len() == 3
+        assert joined[0].a == ada && joined[0].b.is_none()
+        assert joined[1].a == zoe && joined[2].a == zoe
+        assert joined[1].b == .Some(db.Book { id: first, author_id: zoe.id, title: "A" })
+        assert joined[2].b == .Some(db.Book { id: last, author_id: zoe.id, title: "Z" })
+
+        assert (try q.delete_author(zoe.id)) is .Err(.ForeignKeyViolation)
+        assert q.delete_books(zoe.id)?.rows_affected == 2
+        assert q.delete_books(zoe.id)?.rows_affected == 0
+        assert q.author_books()?[1].b.is_none()
+        q.delete_author(zoe.id)?
+        assert q.count_authors()? == 1
+        assert (try q.get_author(zoe.id)) is .Err(.NotFound)
+        assert q.get_author(ada.id)? == ada
+    }
+}
+
+test "SQLite session reuses failed writes and embedded row decoders" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        q.exec_script("CREATE UNIQUE INDEX author_names ON authors(name)")?
+        let a = q.create_author(db.CreateAuthorParams { name: "Unique", bio: .Some("first") })?
+        let duplicate = try q.create_author(db.CreateAuthorParams { name: "Unique", bio: .Some("duplicate") })
+        assert duplicate is .Err(.UniqueViolation)
+        let b = q.create_author(db.CreateAuthorParams { name: "Another", bio: .None })?
+        assert b.bio.is_none() && q.count_authors()? == 2
+        assert q.get_author(a.id)? == a
+        let orphan = try q.create_book(db.CreateBookParams { author_id: -1, title: "Orphan" })
+        assert orphan is .Err(.ForeignKeyViolation)
+
+        // SQLite permits a blob in a TEXT column. A malformed book in a
+        // LEFT JOIN must produce a decode error, even though the book is optional.
+        q.exec_script("INSERT INTO books(author_id, title) SELECT id, X'FF' FROM authors WHERE name = 'Unique'")?
+        assert (try q.author_books()) is .Err(.Decode)
+        assert (try q.titles(a.id)) is .Err(.Decode)
+        assert q.delete_books(a.id)?.rows_affected == 1
+        let book = q.create_book(db.CreateBookParams { author_id: a.id, title: "Valid" })?
+        assert q.titles(a.id)? == ["Valid"]
+        let rows = q.author_books()?
+        assert rows.len() == 2 && rows[0].a == b && rows[0].b.is_none()
+        assert rows[1].b == .Some(db.Book { id: book, author_id: a.id, title: "Valid" })
+    }
+}
+
+test "SQLite session drains sorted titles and joined rows across an oversized value" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let author = q.create_author(db.CreateAuthorParams { name: "Books", bio: .None })?
+        // Sort the oversized title into the middle so the next row must resume correctly.
+        let long = "1050"
+        for _ in 0..3000 { long.push("書") }
+        let expected: Vec<str> = []
+        q.exec_script("BEGIN IMMEDIATE")?
+        for i in 1000..=1150u64 {
+            let title = if i == 1075 { long.clone() } else { "$i" }
+            let _ = q.create_book(db.CreateBookParams { author_id: author.id, title: title.clone() })?
+            expected.push(move title)
+        }
+        q.exec_script("COMMIT")?
+        expected.sort()
+        assert q.titles(author.id)? == expected
+        let rows = q.author_books()?
+        assert rows.len() == expected.len()
+        for i in 0..rows.len() {
+            assert rows[i].a == author
+            let .Some(book) = rows[i].b else { fail sql.Error.Decode }
+            assert book.author_id == author.id && book.title == expected[i]
+        }
+    }
+}
+
+test "SQLite session rolls back writes and reuses statements across transactions" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let original = q.create_author(db.CreateAuthorParams { name: "Existing", bio: .Some("original") })?
+        q.exec_script("BEGIN IMMEDIATE")?
+        assert q.update_bio(db.UpdateBioParams { id: original.id, bio: .None })? == 1
+        assert q.get_author(original.id)?.bio.is_none()
+        let added = q.create_author(db.CreateAuthorParams { name: "Temporary", bio: .None })?
+        let _ = q.create_book(db.CreateBookParams { author_id: added.id, title: "Transient" })?
+        assert q.titles(added.id)? == ["Transient"]
+        assert q.count_authors()? == 2
+        q.exec_script("ROLLBACK")?
+        assert q.count_authors()? == 1
+        assert q.titles(added.id)?.is_empty()
+        assert (try q.get_author(added.id)) is .Err(.NotFound)
+        assert q.get_author(original.id)? == original
+        q.exec_script("BEGIN IMMEDIATE")?
+        assert q.update_bio(db.UpdateBioParams { id: added.id, bio: .Some("missing") })? == 0
+        assert q.update_bio(db.UpdateBioParams { id: original.id, bio: .Some("committed") })? == 1
+        q.exec_script("COMMIT")?
+        assert q.get_author(original.id)?.bio == .Some("committed")
+    }
+}
+
+test "failed RETURNING rowid decoding rolls back only the attempted book insert" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        // Simulate schema drift. This TEXT column shadows SQLite's integer rowid.
+        q.exec_script("CREATE TABLE books (rowid TEXT DEFAULT 'wrong type', author_id INTEGER, title TEXT)")?
+        let arg = db.CreateBookParams { author_id: 1, title: "Discarded" }
+        assert (try q.create_book(arg)) is .Err(.Decode)
+        assert q.titles(1)?.is_empty()
+        q.exec_script("BEGIN IMMEDIATE")?
+        q.exec_script("INSERT INTO books(author_id, title) VALUES (1, 'Kept')")?
+        assert (try q.create_book(arg)) is .Err(.Decode)
+        q.exec_script("COMMIT")?
+        assert q.titles(1)? == ["Kept"]
+    }
+}

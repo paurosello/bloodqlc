@@ -1,0 +1,91 @@
+namespace bloodqlc
+
+/// Reuse one statement per slice query. The entire vector of lengths
+/// determines its SQL, including repeated parameters and empty lists.
+priv fn sqlite_slice_prepare(mut session: SessionEmitter, q: Query, cols: u64, args: Vec<str>) -> Vec<u64> fails { Diagnostic } {
+    let ts = lex(q.sql, "sqlite")?
+    let plan = bind_slots(ts, "sqlite")?
+    let slot = session.slots
+    let shape: Vec<str> = ["_q.statements[$slot] != 0"]
+    let save = ""
+    for i in 0..args.len() {
+        if q.params[i].slice {
+            let field = "_q.lengths[${session.lengths}]"
+            shape.push("$field == ${args[i]}.len()")
+            save.push("        $field = ${args[i]}.len()\n")
+            session.lengths += 1
+        }
+    }
+    let slots: Vec<u64> = []
+    let size: Vec<str> = []
+    let build = "        let _sql = \"\"\n"
+    let pos = 0u64
+    for i in 0..ts.len() {
+        let .Some(idx) = plan.slots.lookup(i) else { continue }
+        if idx >= args.len() { fail problem("invalid SQLite parameter slot") }
+        slots.push(idx)
+        build.push("        _sql.push(${literal(q.sql[pos..ts[i].start])})\n")
+        if q.params[idx].slice {
+            let arg = args[idx]
+            size.push("$arg.len()")
+            build.push("        if $arg.is_empty() { _sql.push(\"NULL\") }\n")
+            build.push("        for _i in 0..$arg.len() {\n            if _i != 0 { _sql.push(\", \") }\n            _sql.push(\"?\")\n        }\n")
+        } else {
+            size.push("1u64")
+            build.push("        _sql.push(\"?\")\n")
+        }
+        pos = ts[i].end
+    }
+    build.push("        _sql.push(${literal(q.sql[pos..q.sql.len()])})\n")
+    session.code.push("    let _st = if ${std.text.join(shape, " && ")} {\n        _q.statements[$slot]\n    } else {\n")
+    session.code.push("        let _count = ${std.text.join(size, " + ")}\n")
+    session.code.push("        if _count > sql.Dialect.Sqlite.caps().max_bind_params { fail sql.Error.Usage }\n")
+    session.code.push("        let _old = std.mem.replace(mut _q.statements[$slot], 0u64)\n")
+    session.code.push("        if _old != 0 { sqlite_check(_q.handle, bsqlite.c_bs_finalize(_old))? }\n")
+    session.code.push(build)
+    session.code.push("        let _fresh = sqlite_prepare(mut _q, $slot, _sql, _count.to_u32(), $cols)?\n")
+    session.code.push(save)
+    session.code.push("        _fresh\n    }\n")
+    slots
+}
+
+priv fn sqlite_slice_bind(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, args: Vec<str>, slots: Vec<u64>) fails { Diagnostic } {
+    session.code.push("    let _index = 1u32\n")
+    for idx in slots {
+        let c = q.params[idx].clone()
+        let arg = args[idx]
+        if c.slice {
+            c.slice = false
+            let row = SessionEmitter {}
+            sqlite_bind_arg(mut row, blood_type(db, c, o)?, "_item", "_index")
+            session.bind = session.bind || row.bind
+            session.code.push("    for _item in $arg {\n")
+            for line in row.code.lines() { session.code.push("    $line\n") }
+            session.code.push("        _index += 1\n    }\n")
+        } else {
+            sqlite_bind_arg(mut session, blood_type(db, c, o)?, arg, "_index")
+            session.code.push("    _index += 1\n")
+        }
+    }
+}
+
+/// Keep each input as a distinct statement so ordering, conflicts and
+/// RETURNING match sql.Db.run_batch. No per-input BatchOp or cloned SQL.
+priv fn emit_sqlite_batch(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, signature: Vec<str>, args: Vec<str>) fails { Diagnostic } {
+    let name = safe_var(q.name)
+    let input = if q.params.len() > 1 { "${pascal(q.name, o)}Params" } else { blood_type(db, q.params[0], o)? }
+    let item = q.clone()
+    let copy = q.command == ":copyfrom"
+    item.command = if q.command == ":batchmany" { ":many" } else if q.command == ":batchone" { ":one" } else { ":execrows" }
+    let element = if item.command == ":execrows" { "i64" } else if item.command == ":many" { "Vec<$result>" } else { result.clone() }
+    let ret = if copy { "i64" } else { "Vec<$element>" }
+    emit_sqlite_method(mut session, db, o, item, result, " -> $element", signature, args, true)?
+    session.code.push("\npub fn SqliteQueries.$name(mut _q: SqliteQueries, batch: Vec<$input>) -> $ret needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {\n")
+    if copy {
+        session.code.push("    let _total = 0i64\n    for _item in batch { _total += _q._item_$name(_item)? }\n    _total\n")
+    } else {
+        session.code.push("    let _out: Vec<$element> = Vec.with_capacity(batch.len())\n")
+        session.code.push("    for _item in batch { _out.push(_q._item_$name(_item)?) }\n    _out\n")
+    }
+    session.code.push("}\n")
+}

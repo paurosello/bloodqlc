@@ -1,0 +1,27 @@
+namespace bloodqlc
+
+priv fn emit_enum(mut out: str, db: Catalog, o: Options, key: str, mut symbols: Set<str>) fails { Diagnostic } {
+    let name = pascal(key, o)
+    if !symbols.insert(name.clone()) { fail problem("duplicate enum '$name'") }
+    let .Some(labels) = db.enums.get_view(key) else { fail problem("missing enum '$key'") }
+    if labels.is_empty() { fail problem("empty enum '$key'") }
+    let variants: Vec<str> = []
+    out.push("\n@derive(Copy, Eq, Show)\npub enum $name {\n")
+    for value in labels {
+        let variant = pascal(value, o)
+        if variants.contains(variant) { fail problem("duplicate enum variant '$name.$variant'") }
+        variants.push(variant.clone())
+        out.push("    $variant,\n")
+    }
+    out.push("}\n\nimpl sql.ToVal for $name {\n    fn to_val(v: $name) -> sql.Val fails { sql.Error } {\n        match v {\n")
+    for i in 0..labels.len() {
+        out.push("            .${variants[i]} => sql.text(${literal(labels[i])}),\n")
+    }
+    out.push("        }\n    }\n}\n")
+    out.push("\nimpl sql.FromVal for $name {\n    fn from_val(v: sql.Val) -> $name fails { sql.Error } {\n")
+    out.push("        let .Some(text) = v.as_str() else { fail sql.Error.Decode }\n")
+    for i in 0..labels.len() {
+        out.push("        if text == ${literal(labels[i])} { return .${variants[i]} }\n")
+    }
+    out.push("        fail sql.Error.Decode\n    }\n}\n")
+}

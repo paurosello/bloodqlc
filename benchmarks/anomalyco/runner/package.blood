@@ -1,0 +1,13 @@
+Package {
+    name: "study"
+    entry: "study.main"
+    src: "src"
+    // The benchmark layer needs Crypt's SqliteSys. It declares no symbols of its own.
+    ffi: .Some { value: Ffi {} }
+    deps: [
+        Dep { name: "sqlite", allow_ffi: true }
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "sql.sqlite", source: .Blood, caps: [.Clock, .Fs, .Stdio] }
+    ]
+}

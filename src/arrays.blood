@@ -1,0 +1,135 @@
+namespace bloodqlc
+
+/// sql.pg delivers array values in PostgreSQL text format, including quotes
+/// and backslash escapes. Keep the wire codec out of non-array packages.
+priv fn array_element(db: Catalog, c: Column, o: Options) -> str fails { Diagnostic } {
+    let item = c.clone()
+    item.typ = c.typ[0..c.typ.len()-2].clone()
+    item.nullable = false
+    item.slice = false
+    if item.typ.ends_with("[]") { fail problem("multidimensional array '${c.name}' is unsupported") }
+    let elem = blood_type(db, item, o)?
+    if !db.enums.contains(item.typ) && !among(elem, ["str", "i64", "f64", "bool"]) { fail problem("unsupported array element '${item.typ}'") }
+    elem
+}
+
+priv fn array_suffix(db: Catalog, c: Column, o: Options) -> str fails { Diagnostic } {
+    let elem = snake(array_element(db, c, o)?)
+    if c.nullable { "nullable_$elem" } else { elem.clone() }
+}
+
+priv fn encode_cell(db: Catalog, o: Options, c: Column, arg: str) -> str fails { Diagnostic } {
+    if c.typ.ends_with("[]") {
+        let call = "encode_${array_suffix(db, c, o)?}_array($arg)"
+        if !among(array_element(db, c, o)?, ["str", "i64", "f64", "bool"]) { call.push("?") }
+        return call
+    }
+    // Use infallible constructors for common fixed bindings. Keep ToVal
+    // for custom types and conversions that can return an error.
+    match blood_type(db, c, o)? {
+        "i64" => "sql.int($arg)",
+        "str" => "sql.text($arg)",
+        "Option<str>" => "match $arg { .Some(_value) => sql.text(_value), .None => sql.null() }",
+        _ => "sql.ToVal.to_val($arg)?",
+    }
+}
+
+priv const ARRAY_PARSE: str = r##"
+priv fn parse_array(v: sql.Val) -> Vec<str> fails { sql.Error } {
+    let .Some(s) = v.as_str() else { fail sql.Error.Decode }
+    if !s.starts_with("{") || !s.ends_with("}") { fail sql.Error.Decode }
+    let values: Vec<str> = []
+    let i: u64 = 1
+    let end = s.len() - 1
+    while i < end {
+        let quoted = s.byte(i) == '"'
+        if quoted { i += 1 }
+        let value = ""
+        let first = i
+        while i < end {
+            let c = s.byte(i)
+            if (quoted && c == '"') || (!quoted && c == ',') { break }
+            if c == '\\' {
+                value.push(s[first..i])
+                i += 1
+                if i == end { fail sql.Error.Decode }
+                first = i
+            }
+            i += 1
+        }
+        value.push(s[first..i])
+        if quoted {
+            if i == end { fail sql.Error.Decode }
+            i += 1
+        } else if value.is_empty() || value == "NULL" { fail sql.Error.Decode }
+        values.push(move value)
+        if i < end {
+            if s.byte(i) != ',' || i + 1 == end { fail sql.Error.Decode }
+            i += 1
+        }
+    }
+    values
+}
+"##
+
+priv fn array_codec(mut out: str, elem: str, nullable: bool, encode: bool) {
+    let is_enum = !among(elem, ["str", "i64", "f64", "bool"])
+    let stem = if nullable { "nullable_${snake(elem)}" } else { snake(elem) }
+    let typ = if nullable { "Option<Vec<$elem>>" } else { "Vec<$elem>" }
+    if encode {
+        let effect = if is_enum { " fails { sql.Error }" } else { "" }
+        out.push("\npriv fn encode_${stem}_array(arg: $typ) -> sql.Val$effect {\n")
+        if nullable { out.push("    let .Some(values) = arg else { return sql.null() }\n") }
+        let source = if nullable { "values" } else { "arg" }
+        let variable = if is_enum { "item" } else { "value" }
+        out.push("    let text = \"{\"\n    for $variable in $source {\n        if text.len() > 1 { text.push(\",\") }\n")
+        if is_enum { out.push("        let .Text(value) = sql.ToVal.to_val(item)? else { fail sql.Error.Usage }\n") }
+        if elem == "str" || is_enum {
+            out.push(r##"        text.push("\"")
+        text.push(value.replace("\\", "\\\\").replace("\"", "\\\""))
+        text.push("\"")
+"##)
+        } else { out.push("        text.push(std.text.show(value))\n") }
+        out.push("    }\n    text.push(\"}\")\n    sql.text(text)\n}\n")
+    } else {
+        out.push("\npriv fn decode_${stem}_array(v: sql.Val) -> $typ fails { sql.Error } {\n")
+        if nullable { out.push("    if v.is_null() { return .None }\n") }
+        out.push("    let out: Vec<$elem> = []\n    for value in parse_array(v)? {\n")
+        if elem == "str" { out.push("        out.push(value.clone())\n") }
+        else if is_enum { out.push("        out.push(sql.FromVal.from_val(sql.text(value))?)\n") }
+        else if elem == "bool" {
+            out.push("        if value == \"t\" { out.push(true) }\n        else if value == \"f\" { out.push(false) }\n        else { fail sql.Error.Decode }\n")
+        } else {
+            out.push("        let parsed: Option<$elem> = try std.num.parse_$elem(value)\n")
+            out.push("        let .Some(item) = parsed else { fail sql.Error.Decode }\n        out.push(item)\n")
+        }
+        out.push("    }\n")
+        out.push(if nullable { "    .Some(move out)\n}\n" } else { "    out\n}\n" })
+    }
+}
+
+priv fn emit_arrays(mut out: str, db: Catalog, o: Options, queries: Vec<Query>) fails { Diagnostic } {
+    let seen: Set<str> = Set.new()
+    let parser = false
+    for q in queries {
+        for c in q.params {
+            if c.typ.ends_with("[]") && seen.insert("in_${array_suffix(db, c, o)?}") {
+                array_codec(mut out, array_element(db, c, o)?, c.nullable, true)
+            }
+        }
+        for f in q.fields {
+            let fields: Vec<Column> = [f.clone()]
+            if f.typ == "embed" {
+                let idx = table_index(db, f.table)
+                if idx >= db.tables.len() { fail problem("embedded relation '${f.table}' has no model") }
+                fields = db.tables[idx].columns.clone()
+            }
+            for c in fields {
+                if c.typ.ends_with("[]") && seen.insert("out_${array_suffix(db, c, o)?}") {
+                    if !parser { out.push(ARRAY_PARSE); parser = true }
+                    array_codec(mut out, array_element(db, c, o)?, c.nullable, false)
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,164 @@
+namespace bloodqlc
+
+priv struct Job {
+    engine: str
+    schema: Vec<str>
+    queries: Vec<str>
+    options: Option<Options>
+    version: str
+    rules: Vec<Rule>
+}
+
+priv fn setting(doc: yaml.Doc, node: yaml.NodeId, key: str, fallback: str) -> str {
+    let .Some(id) = doc.get(node, key) else { return fallback.clone() }
+    doc.as_str(id) ?? ""
+}
+
+priv fn flag(doc: yaml.Doc, node: yaml.NodeId, key: str, fallback: bool = false) -> bool fails { Diagnostic } {
+    let .Some(id) = doc.get(node, key) else { return fallback }
+    let .Some(v) = doc.as_bool(id) else { fail problem("expected boolean for $key") }
+    v
+}
+
+priv fn paths(doc: yaml.Doc, node: yaml.NodeId, key: str) -> Vec<str> fails { Diagnostic } {
+    let .Some(id) = doc.get(node, key) else { fail problem("missing $key") }
+    let result: Vec<str> = []
+    if doc.kind(id) == .Seq {
+        for i in 0..doc.child_count(id) {
+            if doc.at(id, i) is .Some(item) { result.push(doc.as_str(item) ?? "") }
+        }
+    } else {
+        result.push(doc.as_str(id) ?? "")
+    }
+    if result.is_empty() || result.contains("") { fail problem("expected a path or list of paths for $key") }
+    result
+}
+
+priv fn options(doc: yaml.Doc, node: yaml.NodeId, legacy: bool, engine: str) -> Options fails { Diagnostic } {
+    let out = setting(doc, node, if legacy { "path" } else { "out" }, "")
+    if out.is_empty() { fail problem("missing output directory for gen.blood") }
+    let parts = out.split("/")
+    let pkg = setting(doc, node, if legacy { "name" } else { "package" }, parts[parts.len() - 1])
+    validate_namespace(pkg)?
+    let limit = setting(doc, node, "query_parameter_limit", "1")
+    let param_limit = std.num.parse_u64(limit) catch {
+        std.Malformed { .. } => { fail problem("invalid query_parameter_limit") }
+        std.Overflow { .. } => { fail problem("query_parameter_limit is too large") }
+    }
+    let renames: Map<str, str> = Map.new()
+    if doc.get(node, "rename") is .Some(map) {
+        let next = doc.first_child(map)
+        while next is .Some(k) {
+            let .Some(v) = doc.next_child(map, k) else { fail problem("invalid rename mapping") }
+            let name = doc.as_str(v) ?? ""
+            if !valid_ident(name) { fail problem("invalid rename '$name'") }
+            renames.insert(doc.as_str(k) ?? "", name.clone())
+            next = doc.next_child(map, v)
+        }
+    }
+    let column_types: Map<str, str> = Map.new()
+    let db_types: Map<str, str> = Map.new()
+    if doc.get(node, "overrides") is .Some(items) {
+        if doc.kind(items) != .Seq { fail problem("expected an overrides list") }
+        for i in 0..doc.child_count(items) {
+            let .Some(item) = doc.at(items, i) else { fail problem("invalid override") }
+            let col = setting(doc, item, "column", "")
+            let typ = setting(doc, item, "db_type", "")
+            let target = setting(doc, item, "blood_type", "")
+            if col.is_empty() == typ.is_empty() || target.is_empty() {
+                fail problem("override requires blood_type and exactly one of column or db_type")
+            }
+            if !col.is_empty() { column_types.insert(col.clone(), target.clone()) }
+            else { db_types.insert(lower(typ), target.clone()) }
+        }
+    }
+    let defaults = Options {}
+    Options {
+        out: out.clone(), package_name: pkg.clone(),
+        column_types: move column_types, db_types: move db_types,
+        rename: move renames,
+        exact_names: flag(doc, node, "emit_exact_table_names")?,
+        prepare: flag(doc, node, "emit_prepared_queries", defaults.prepare)?,
+        sqlite_session: flag(doc, node, "emit_sqlite_session", session_enabled(engine, defaults))?,
+        crypt_sqlite: flag(doc, node, "crypt_sqlite")?,
+        portable: flag(doc, node, "emit_portable")?,
+        export_queries: flag(doc, node, "emit_exported_queries")?,
+        omit_unused: flag(doc, node, "omit_unused_structs")?,
+        param_limit,
+    }
+}
+
+priv fn config(source: str) -> Vec<Job> fails { Diagnostic } {
+    let doc = yaml.parse_with(source, yaml.Options { allow_duplicate_keys: false }) catch {
+        yaml.Error { line, col, msg, .. } => { fail problem("$line:$col: $msg") }
+    }
+    let .Some(top) = doc.root_id() else { fail problem("empty config") }
+    let version = setting(doc, top, "version", "1")
+    if version != "1" && version != "2" { fail problem("unsupported config version '$version'") }
+    let legacy = version == "1"
+    let key = if legacy { "packages" } else { "sql" }
+    let .Some(entries) = doc.get(top, key) else { fail problem("missing $key list") }
+    if doc.kind(entries) != .Seq || doc.child_count(entries) == 0 { fail problem("expected non-empty $key list") }
+    let jobs: Vec<Job> = []
+    for i in 0..doc.child_count(entries) {
+        let .Some(node) = doc.at(entries, i) else { fail problem("invalid $key entry") }
+        let engine = setting(doc, node, "engine", if legacy { "postgresql" } else { "" })
+        validate_engine(engine)?
+        let output: Option<Options> = .None
+        if legacy {
+            output = .Some(options(doc, node, true, engine)?)
+        } else if doc.get(node, "gen") is .Some(gen) {
+            let .Some(t) = doc.get(gen, "blood") else { fail problem("expected gen.blood") }
+            output = .Some(options(doc, t, false, engine)?)
+        }
+        if output is .Some(o) {
+            if o.sqlite_session && engine != "sqlite" { fail problem("emit_sqlite_session requires the SQLite engine") }
+        }
+        jobs.push(Job {
+            engine: engine.clone(), options: move output,
+            version: version.clone(), rules: read_rules(doc, top, node)?,
+            queries: paths(doc, node, "queries")?, schema: paths(doc, node, "schema")?,
+        })
+    }
+    jobs
+}
+
+test "read v2 YAML with multiple paths and a Blood namespace" {
+    let jobs = config("version: '2'\nsql:\n- engine: sqlite\n  schema: [a.sql, b.sql]\n  queries: q.sql\n  gen:\n    blood: {out: models, package: app.db, rename: {foo: FooBar}}")?
+    assert jobs[0].schema.len() == 2
+    let .Some(o) = jobs[0].options else { fail problem("missing options") }
+    assert o.rename.get("foo")? == "FooBar"
+    assert o.package_name == "app.db"
+    assert o.prepare && o.sqlite_session
+}
+
+test "all starter configs enable both optimizations and either can be disabled independently" {
+    for legacy in [true, false] {
+        for json in [true, false] {
+            let jobs = config(starter(json, legacy))?
+            let .Some(o) = jobs[0].options else { fail problem("missing starter options") }
+            assert o.prepare && o.sqlite_session
+            let other = config(starter(json, legacy).replace("sqlite", "postgresql"))?
+            let .Some(pg) = other[0].options else { fail problem("missing postgres options") }
+            assert pg.prepare && !pg.sqlite_session
+        }
+    }
+    let v1 = config("version: 1\npackages:\n- {engine: sqlite, schema: s, queries: q, path: db, emit_prepared_queries: false}")?
+    let .Some(first) = v1[0].options else { fail problem("missing v1 options") }
+    assert !first.prepare && first.sqlite_session
+    let v2 = config("version: 2\nsql:\n- engine: sqlite\n  schema: s\n  queries: q\n  gen: {blood: {out: db, emit_sqlite_session: false}}")?
+    let .Some(second) = v2[0].options else { fail problem("missing v2 options") }
+    assert second.prepare && !second.sqlite_session
+}
+
+test "session option works in v1 and v2 and rejects other engines during config loading" {
+    let legacy = config("version: 1\npackages:\n- {engine: sqlite, schema: s, queries: q, name: db, path: db, emit_sqlite_session: true}")?
+    let .Some(first) = legacy[0].options else { fail problem("missing v1 options") }
+    assert first.sqlite_session
+    let source = "version: 2\nsql:\n- engine: sqlite\n  schema: s\n  queries: q\n  gen: {blood: {out: db, emit_sqlite_session: true}}"
+    let jobs = config(source)?
+    let .Some(second) = jobs[0].options else { fail problem("missing v2 options") }
+    assert second.sqlite_session
+    assert (try config(source.replace("engine: sqlite", "engine: mysql"))).is_err()
+    assert (try config(source.replace(": true", ": sometimes"))).is_err()
+}

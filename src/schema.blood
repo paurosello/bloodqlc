@@ -1,0 +1,224 @@
+namespace bloodqlc
+
+priv struct Column {
+    name: str
+    typ: str
+    nullable: bool = false
+    table: str = ""
+    source_name: str = ""
+    slice: bool = false
+    // Only a single, declared SQLite INTEGER PRIMARY KEY can drive the
+    // ordered cursor limit optimization. Composite keys stay on normal SQL.
+    integer_key: bool = false
+}
+
+priv struct Table {
+    name: str
+    columns: Vec<Column>
+}
+
+priv struct Catalog {
+    engine: str
+    tables: Vec<Table> = []
+    routines: Map<str, Routine> = Map.new()
+    enums: Map<str, Vec<str>> = Map.new()
+}
+
+priv fn table_index(db: Catalog, name: str) -> u64 {
+    for i in 0..db.tables.len() {
+        let t = db.tables[i].name
+        if t == name || t == "public.$name" || name == "public.$t" { return i }
+    }
+    db.tables.len()
+}
+
+priv fn column_index(table: Table, name: str) -> u64 {
+    for i in 0..table.columns.len() {
+        if table.columns[i].name == name { return i }
+    }
+    table.columns.len()
+}
+
+priv fn expect_name(ts: Vec<Token>, i: u64) -> str fails { Diagnostic } {
+    if i >= ts.len() || !identifier(ts[i]) || ts[i].value.is_empty() { fail problem("expected identifier") }
+    ts[i].value.clone()
+}
+
+priv fn qualified(ts: Vec<Token>, i: u64) -> (str, u64) fails { Diagnostic } {
+    let name = expect_name(ts, i)?
+    let j = i + 1
+    while at(ts, j) == "." {
+        name.push(".")
+        name.push(expect_name(ts, j + 1)?)
+        j += 2
+    }
+    (move name, j)
+}
+
+priv fn type_name(ts: Vec<Token>, start: u64, end: u64) -> str {
+    let typ = ""
+    let i = start
+    while i < end {
+        let v = at(ts, i)
+        if among(v, ["not", "null", "primary", "unique", "default", "references", "check", "collate",
+            "constraint", "generated", "auto_increment", "autoincrement", "comment", "on", "as", "character_set"]) { break }
+        if v == "(" { i = close_at(ts, i) + 1; continue }
+        if !typ.is_empty() && v != "." && !typ.ends_with(".") && v != "[" && v != "]" { typ.push(" ") }
+        typ.push(ts[i].value)
+        i += 1
+    }
+    typ
+}
+
+priv fn column_def(ts: Vec<Token>, start: u64, end: u64, table: str, engine: str) -> Column fails { Diagnostic } {
+    let name = expect_name(ts, start)?
+    let typ = type_name(ts, start + 1, end)
+    if typ.is_empty() && engine != "sqlite" { fail problem("missing type for $table.$name") }
+    let nullable = !among(typ, ["serial", "serial2", "serial4", "serial8", "bigserial", "smallserial"])
+    let integer_key = false
+    for i in start+1..end {
+        if (at(ts, i) == "not" && at(ts, i+1) == "null") || at(ts, i) == "primary" { nullable = false }
+        if engine == "sqlite" && typ == "integer" && at(ts, i) == "primary" && at(ts, i+1) == "key" &&
+            at(ts, i+2) != "desc" { integer_key = true }
+    }
+    Column { name: name.clone(), typ: move typ, nullable, table: table.clone(), source_name: name.clone(), integer_key }
+}
+
+priv fn add_column(mut table: Table, move col: Column) fails { Diagnostic } {
+    if column_index(table, col.name) < table.columns.len() { fail problem("duplicate column '${col.name}'") }
+    table.columns.push(move col)
+}
+
+priv fn create_table(mut db: Catalog, ts: Vec<Token>, start: u64) fails { Diagnostic } {
+    let optional = at(ts, start) == "if" && at(ts, start+1) == "not" && at(ts, start+2) == "exists"
+    let (name, open) = qualified(ts, if optional { start + 3 } else { start })?
+    if table_index(db, name) < db.tables.len() {
+        if optional { return }
+        fail problem("table '$name' already exists")
+    }
+    if at(ts, open) != "(" { fail problem("expected column list for table '$name'") }
+    let table = Table { name: name.clone(), columns: [] }
+    let primary: Vec<str> = []
+    for part in comma_parts(ts, open + 1, close_at(ts, open))? {
+        let i = part.start
+        if at(ts, i) == "constraint" { i += 2 }
+        if at(ts, i) == "primary" {
+            let p = seek(ts, i, part.end, ["("])
+            if p == part.end { fail problem("expected primary key columns") }
+            for field in comma_parts(ts, p+1, close_at(ts, p))? { primary.push(expect_name(ts, field.start)?) }
+        } else if !among(at(ts, i), ["foreign", "unique", "check", "exclude", "key", "index", "fulltext", "spatial"]) {
+            let column = column_def(ts, i, part.end, name, db.engine)?
+            if db.engine == "mysql" && at(ts, i+1) == "enum" && at(ts, i+2) == "(" {
+                column.typ = "${name}_${column.name}"
+                db.enums.insert(column.typ.clone(), enum_labels(ts, i+2)?)
+            }
+            if db.engine == "mysql" && at(ts, i+1) == "tinyint" && at(ts, i+3) == "1" {
+                column.typ = "boolean"
+            }
+            add_column(mut table, move column)?
+        }
+    }
+    if table.columns.is_empty() { fail problem("no columns in table '$name'") }
+    for key in primary {
+        let idx = column_index(table, key)
+        if idx == table.columns.len() { fail problem("unknown primary key column '$key'") }
+        table.columns[idx].nullable = false
+        table.columns[idx].integer_key = db.engine == "sqlite" && primary.len() == 1 && table.columns[idx].typ == "integer"
+    }
+    db.tables.push(move table)
+}
+
+priv fn alter_table(mut db: Catalog, ts: Vec<Token>, start: u64) fails { Diagnostic } {
+    let (name, pos) = qualified(ts, start)?
+    let index = table_index(db, name)
+    if index == db.tables.len() { fail problem("unknown table '$name'") }
+    let table = db.tables[index].clone()
+    for part in comma_parts(ts, pos, ts.len())? {
+        let op = at(ts, part.start)
+        let i = part.start + 1
+        if at(ts, i) == "column" { i += 1 }
+        if among(at(ts, i), ["constraint", "primary", "unique", "foreign", "check", "index", "key"]) { continue }
+        if op == "rename" && at(ts, i) == "to" {
+            table.name = expect_name(ts, i + 1)?
+            for col in mut table.columns { col.table = table.name.clone() }
+            continue
+        }
+        let optional = at(ts, i) == "if"
+        if optional { i += if op == "add" { 3 } else { 2 } }
+        let field = expect_name(ts, i)?
+        let idx = column_index(table, field)
+        if op == "add" {
+            if optional && idx < table.columns.len() { continue }
+            add_column(mut table, column_def(ts, i, part.end, table.name, db.engine)?)?
+            continue
+        }
+        if idx == table.columns.len() {
+            if optional { continue }
+            fail problem("unknown column '$field' in '$name'")
+        }
+        if op == "drop" {
+            let cols: Vec<Column> = []
+            for col in table.columns { if col.name != field { cols.push(col.clone()) } }
+            table.columns = move cols
+        } else if op == "rename" && at(ts, i+1) == "to" {
+            let renamed = expect_name(ts, i+2)?
+            table.columns[idx].name = renamed.clone()
+            table.columns[idx].source_name = move renamed
+        } else if op == "alter" {
+            if at(ts, i+1) == "type" { table.columns[idx].typ = type_name(ts, i+2, part.end) }
+            if at(ts, i+2) == "not" { table.columns[idx].nullable = at(ts, i+1) == "drop" }
+        } else if op == "modify" {
+            table.columns[idx] = column_def(ts, i, part.end, name, db.engine)?
+        } else { fail problem("unsupported ALTER TABLE '$op'") }
+    }
+    db.tables[index] = move table
+}
+
+priv fn apply_schema(mut db: Catalog, stmt: Statement) fails { Diagnostic } {
+    let ts = stmt.tokens
+    let verb = at(ts, 0)
+    let i: u64 = 1
+    if at(ts, i) == "or" && at(ts, i+1) == "replace" { i += 2 }
+    if among(at(ts, i), ["temporary", "temp", "unlogged", "materialized"]) { i += 1 }
+    let object = at(ts, i)
+    i += 1
+    if verb == "create" && object == "table" {
+        create_table(mut db, ts, i)?
+    } else if verb == "alter" && object == "table" {
+        if at(ts, i) == "only" { i += 1 }
+        alter_table(mut db, ts, i)?
+    } else if verb == "drop" && among(object, ["table", "view"]) {
+        let optional = at(ts, i) == "if"
+        if optional { i += 2 }
+        for part in comma_parts(ts, i, ts.len())? {
+            let (name, _) = qualified(ts, part.start)?
+            let idx = table_index(db, name)
+            if idx == db.tables.len() && !optional { fail problem("unknown table '$name'") }
+            let kept: Vec<Table> = []
+            for j in 0..db.tables.len() { if j != idx { kept.push(db.tables[j].clone()) } }
+            db.tables = move kept
+        }
+    } else if verb == "create" && object == "function" {
+        create_function(mut db, ts, i)?
+    } else if verb == "create" && object == "view" {
+        create_view(mut db, ts, i)?
+    } else if verb == "create" && object == "type" {
+        let (name, pos) = qualified(ts, i)?
+        if at(ts, pos+1) != "enum" || at(ts, pos+2) != "(" { fail problem("expected AS ENUM (...)") }
+        db.enums.insert(name.clone(), enum_labels(ts, pos+2)?)
+    } else if (verb == "create" && among(object, ["index", "unique", "extension", "schema", "sequence", "trigger", "policy", "domain"])) ||
+        among(verb, ["begin", "commit", "end", "insert", "update", "delete", "set", "pragma", "comment", "grant", "revoke", "select", "vacuum"]) {
+        // Data and non-column metadata do not change the type catalog.
+    } else { fail problem("unsupported schema statement '$verb $object'") }
+}
+
+test "apply migration and table constraints" {
+    let db = Catalog { engine: "postgresql" }
+    for stmt in statements("schema", "CREATE TABLE books (id bigint, title varchar(80), PRIMARY KEY (id)); ALTER TABLE books ADD COLUMN cost numeric(10,2) NOT NULL; ALTER TABLE books RENAME COLUMN title TO name;", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    assert db.tables[0].columns.len() == 3
+    assert !db.tables[0].columns[0].nullable
+    assert db.tables[0].columns[1].name == "name"
+    assert db.tables[0].columns[2].typ == "numeric"
+}

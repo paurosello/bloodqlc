@@ -1,0 +1,176 @@
+namespace bloodqlc
+
+priv fn fixture(engine: str) -> Catalog fails { Diagnostic } {
+    let db = Catalog { engine: engine.clone() }
+    let schema = "CREATE TABLE authors (id INTEGER PRIMARY KEY, name TEXT NOT NULL, bio TEXT); CREATE TABLE books (id INTEGER PRIMARY KEY, author_id INTEGER NOT NULL, title TEXT NOT NULL);"
+    for s in statements("schema.sql", schema, engine, false)? { apply_schema(mut db, s)? }
+    db
+}
+
+priv fn check_query(db: Catalog, source: str) -> Query fails { Diagnostic } {
+    let stmts = statements("query.sql", source, db.engine, true)?
+    if stmts.len() != 1 { fail problem("expected one test query") }
+    compile_query(db, stmts[0])?
+}
+
+test "reject invalid SQL and annotations" {
+    let db = fixture("postgresql")?
+    for sql in [
+        "select id from authors",
+        "-- name: lowercase :many\nselect id from authors",
+        "-- name: Bad :many\nselect * from missing",
+        "-- name: Bad :many\nselect nonexistent from authors",
+        "-- name: Bad :many\nselect id from authors join books on authors.id = books.author_id",
+        "-- name: Bad :many\nselect id from authors where missing = 1",
+        "-- name: Bad :one\nselect id from authors where id =",
+        "-- name: Bad :one\nselect 'unterminated",
+        "-- name: Bad :one\nselect count((1)",
+        "-- name: Bad :one\nselect id, from authors",
+        "-- name: Bad :exec\nupdate authors set name",
+        "-- name: Bad :exec\ninsert into authors (id, name) values (1)",
+        "-- name: Bad :exec\ninsert into authors (nope) values (1)",
+        "-- name: Bad :exec\nselect * from authors",
+        "-- name: Bad :many\ndelete from authors",
+        "-- name: Bad :none\nselect 1",
+        "-- name: Missing :one\n",
+        "-- name: Bad :one\nselect sqlc.unknown(param)",
+        "-- name: Bad :one\nselect sqlc.arg()",
+        "-- name: Bad :one\nselect $0",
+        "-- name: Bad :one\nselect $2",
+        "-- name: Bad :one\nselect id from authors where id = $1 or name = $1",
+    ] {
+        let q = try check_query(db, sql)
+        assert q.is_err()
+    }
+}
+
+test "truncated SQL preserves bounds and diagnostics" {
+    let db = fixture("postgresql")?
+    for source in [
+        "-- name: Get :one\nwith a as (select id, name from authors where id = $1) select a.* from a",
+        "-- name: Update :execrows\nupdate authors set name = coalesce(sqlc.narg(name), name) where id = $1",
+        "-- name: Add :one\ninsert into authors (name, bio) values ($1, $2) returning *",
+        "-- name: Pick :many\nselect a.*, b.title from authors a left join books b on b.author_id = a.id",
+    ] {
+        for i in 0..=source.len() {
+            let _ = try check_query(db, source[0..i])
+        }
+    }
+}
+
+test "configuration validation and legacy packages" {
+    let jobs = config(r#"{"version":"1","packages":[{"name":"app.db","path":"db","schema":"schema.sql","queries":["a.sql","b.sql"]}]}"#)?
+    assert jobs[0].engine == "postgresql"
+    assert jobs[0].queries.len() == 2
+    for bad in ["", "version: 3", "version: 2\nsql: []", "version: 2\nversion: 1", "version: 2\nsql:\n- engine: missing"] {
+        assert (try config(bad)).is_err()
+    }
+}
+
+test "compound select and shape mismatch" {
+    let db = fixture("sqlite")?
+    let q = check_query(db, "-- name: Labels :many\nselect name from authors union all select title from books")?
+    assert q.fields[0].typ == "text"
+    assert (try check_query(db, "-- name: Bad :many\nselect name from authors union all select id, title from books")).is_err()
+}
+test "block annotations and PostgreSQL routines" {
+    let db = Catalog { engine: "postgresql" }
+    let schema = r"CREATE FUNCTION greet(who text) RETURNS text AS $$ SELECT 'hi'; $$ LANGUAGE sql;"
+    apply_schema(mut db, statements("s", schema, db.engine, false)?[0])?
+    let q = check_query(db, r"/* name: Hello :one */ SELECT * FROM greet($1)")?
+    assert q.params[0].name == "who"
+    assert q.fields[0].typ == "text"
+}
+
+test "in-memory compilation without host services" {
+    let schema = Source { path: "schema.sql", text: "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL)" }
+    let input = Source { path: "books.sql", text: "-- name: GetBook :one\nSELECT * FROM books WHERE id = ?" }
+    let files = compile("sqlite", [schema.clone()], [input.clone()])?
+    assert files[0].content.contains("pub struct Book")
+    assert files[1].content.contains("SqliteQueries.get_book(mut _q: SqliteQueries, id: i64) -> Book")
+    assert (try compile("sqlite", [schema.clone()], [input.clone(), input.clone()])).is_err()
+    let malformed = Source { path: "bad.sql", text: "-- name: Broken :one\nSELECT * FROM books WHERE id = ? nonsense nonsense" }
+    assert (try compile("sqlite", [move schema], [move malformed])).is_err()
+}
+
+test "nested scopes, derived tables and correlated subqueries" {
+    let db = fixture("postgresql")?
+    let q = check_query(db, "-- name: Latest :many\nselect a.id, (select b.title from books b where b.author_id = a.id limit 1) as title from (select * from authors where name = @name) a where exists (select 1 from books where author_id = a.id)")?
+    assert q.fields[1].nullable
+    assert q.fields[1].typ == "text"
+    assert q.sql.contains("select id, name, bio from authors")
+    assert q.params[0].typ == "text"
+    assert (try check_query(db, "-- name: Broken :one\nselect (select id, title from books)")).is_err()
+}
+
+test "partial statements fail without a parser trap" (seed: u64, mut tape: std.Tape) {
+    let words: Vec<str> = [
+        "select", "update", "set", "from", "where", "id", "authors", "join", "on", "as", "a", "case",
+        "then", "end", "insert", "values", "(", ")", "()", "?", "1", "';'", "=", "in", ".", ",", "*",
+        "returning", "limit", "exists", "::", "with", "sqlc.arg(a)", "group", "by", "order", "@id", "name",
+    ]
+    let src = "-- name: Q :one\n"
+    let count = tape.pick(20)
+    let query = if seed % 2 == 0 { "select " } else { "" }
+    for _ in 0..count {
+        query.push(words[tape.pick(words.len())])
+        query.push(" ")
+    }
+    src.push(query)
+    let db = fixture("postgresql")?
+    let _ = try check_query(db, src)
+}
+
+test "Blood type overrides follow aliased results and named parameters" {
+    let jobs = config(r#"version: 2
+sql:
+- engine: postgresql
+  schema: s
+  queries: q
+  gen:
+    blood:
+      out: db
+      overrides:
+      - {db_type: integer, blood_type: i32}
+      - {column: authors.id, blood_type: u64}
+"#)?
+    let .Some(o) = jobs[0].options else { fail problem("missing options") }
+    let db = fixture("postgresql")?
+    let q = check_query(db, "-- name: GetID :one\nselect id as author_id from authors where id = @key")?
+    assert blood_type(db, q.params[0], o)? == "u64"
+    assert blood_type(db, q.fields[0], o)? == "u64"
+    assert blood_type(db, db.tables[1].columns[0], o)? == "i32"
+}
+
+test "macro arguments named after SQL keywords are opaque to clause parsing" {
+    let db = fixture("postgresql")?
+    let q = check_query(db, "-- name: Pick :many\nselect * from authors where id = ANY(@ids) limit sqlc.arg(limit) offset sqlc.arg(offset)")?
+    assert q.params[0].typ == "integer[]"
+    assert q.params[1].name == "limit"
+    assert q.params[2].name == "offset"
+    let sqlite = fixture("sqlite")?
+    let other = check_query(sqlite, "-- name: Pick :many\nselect * from authors where id not in (sqlc.slice(ids))")?
+    assert other.params[0].slice
+    assert other.params[0].typ == "integer"
+}
+
+test "SQLite trigger bodies retain internal statement boundaries" {
+    let sql = "create trigger t after insert on authors begin update authors set name = case when name = '' then 'unknown' else name end; delete from authors where id < 0; end; create table b(x);"
+    let items = statements("schema.sql", sql, "sqlite", false)?
+    assert items.len() == 2
+    assert items[0].sql.ends_with("; end")
+}
+
+test "portable scalar borrows numeric records and consumes owned text" {
+    let db = fixture("sqlite")?
+    let key = check_query(db, "-- name: Key :one\nSELECT id FROM authors WHERE name = ?")?
+    let bio = check_query(db, "-- name: Bio :one\nSELECT bio FROM authors WHERE id = ?")?
+    let edit = check_query(db, "-- name: Edit :execrows\nUPDATE authors SET bio = ? WHERE id = ?")?
+    let numeric = generate(db, [key], Options { portable: true })?
+    assert numeric[1].content.contains("sql.text(name)")
+    assert numeric[1].content.contains("rows.items.get_view(0)")
+    let owned = generate(db, [bio, edit], Options { portable: true })?
+    assert !owned[1].content.contains("rows.items.get_view(0)")
+    assert owned[1].content.contains("match arg.bio")
+    assert owned[1].content.contains(".None => sql.null()")
+}
