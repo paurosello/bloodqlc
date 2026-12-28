@@ -1,6 +1,27 @@
 # bloodqlc
 
-A native [Blood](https://blood-lang.org/) implementation of the local [sqlc](https://github.com/sqlc-dev/sqlc) workflow. Write schema migrations and annotated SQL, then generate typed Blood models and functions. The CLI, compiler, generated code and tests are written in Blood. The compiler runs locally and never calls an external SQL compiler or database server.
+[![bloodqlc — Write SQL. Get typed Blood.](site/banner.jpg)](https://paurosello.github.io/bloodqlc/bloodqlc.mp4)
+
+[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Benchmarks](#benchmarks)
+
+**Write SQL. Get typed Blood.**
+
+Give a query a name.
+
+```sql
+-- name: GetAuthor :one
+SELECT * FROM authors WHERE id = ?;
+```
+
+Run `bloodqlc generate`. Now call it from [Blood](https://blood-lang.org/).
+
+```blood
+let author = queries.get_author(1)?
+```
+
+In the [SQLite example](examples/authors), the ID is an `i64` and the result is an [`Author`](examples/authors/db/models.blood). The schema allows a missing bio, so `author.bio` is an `Option<str>`.
+
+bloodqlc implements the local [sqlc](https://github.com/sqlc-dev/sqlc) workflow in Blood. It reads migrations and named queries, then generates models and functions. SQLite uses an in-memory catalog. PostgreSQL and MySQL use static analysis. Generation runs locally without a database server or a separate SQL compiler.
 
 ## Run the SQLite example
 

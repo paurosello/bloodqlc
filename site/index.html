@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>bloodqlc — Typed SQL for Blood</title>
+  <meta
+    name="description"
+    content="Generate typed Blood models and functions from SQL. Run locally with SQLite, PostgreSQL or MySQL."
+  />
+  <link rel="stylesheet" href="style.css" />
+  <link rel="icon" href="mark.svg" />
+  <header>
+    <strong><img width="30" height="30" src="mark.svg" alt="" />bloodqlc</strong>
+    <nav>
+      <a href="https://github.com/paurosello/bloodqlc#readme">Docs ↗</a>
+      <a href="https://github.com/paurosello/bloodqlc">GitHub ↗</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <img class="stack" src="stack.png" alt="" />
+      <div>
+        <h1>Blood<span>qlc</span></h1>
+        <p>
+          Write SQL. Get <mark>typed Blood</mark>.<br />Generate models and functions from your
+          schema and named queries. Runs locally.
+        </p>
+        <div class="actions">
+          <a class="start" href="#start">Get started ↓</a>
+          <a id="watch" href="bloodqlc.mp4">▶ Watch film <small>00:16</small></a>
+        </div>
+      </div>
+    </section>
+    <section class="demo">
+      <h2>SQL to Blood</h2>
+      <div class="choices" aria-label="Example query">
+        <button aria-pressed="true">GetAuthor</button>
+        <button aria-pressed="false">ListAuthors</button>
+        <button aria-pressed="false">DeleteAuthor</button>
+      </div>
+      <div class="pair" aria-live="polite">
+        <div>
+          <small>query.sql</small>
+          <pre id="query"><i>-- name: GetAuthor :one</i>
+<b>SELECT</b> * <b>FROM</b> authors
+<b>WHERE</b> id = ?;</pre>
+        </div>
+        <div>
+          <small>main.blood</small>
+          <pre id="call"><b>let</b> author = queries.get_author(1)?
+<i>// author: Author</i></pre>
+        </div>
+      </div>
+    </section>
+    <section id="start">
+      <h2>Run the SQLite example</h2>
+      <p>
+        Install <a href="https://blood-lang.org/">Blood 0.0.24 ↗</a> and run these commands in a
+        terminal.
+      </p>
+      <div class="shell">
+        <button id="copy">Copy</button>
+        <pre id="commands">
+git clone https://github.com/paurosello/bloodqlc.git
+cd bloodqlc
+blood pkg fetch
+blood build -o ./bloodqlc
+./bloodqlc generate -f examples/authors/sqlc.yaml
+(cd examples/authors && blood run)</pre>
+      </div>
+      <p>
+        Also targeting PostgreSQL or MySQL? See
+        <a href="https://github.com/paurosello/bloodqlc#portable-sql-api">the portable API ↗</a>.
+      </p>
+    </section>
+  </main>
+  <footer>
+    bloodqlc <a href="https://github.com/paurosello/bloodqlc#benchmarks">Benchmarks ↗</a>
+  </footer>
+  <dialog aria-label="Bloodqlc launch film">
+    <button id="close">Close ×</button>
+    <video
+      controls
+      playsinline
+      preload="none"
+      src="bloodqlc.mp4"
+      aria-label="Write a named SQL query, run bloodqlc generate, and call get_author to return a typed Author."
+    ></video>
+  </dialog>
+  <script src="site.js"></script>
+</html>
