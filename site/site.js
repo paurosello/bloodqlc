@@ -58,17 +58,20 @@ document.querySelector('#watch').onclick = (event) => {
 }
 document.querySelector('#close').onclick = () => film.close()
 film.onclose = () => video.pause()
-document.querySelector('#copy').onclick = async function () {
-  const commands = document.querySelector('#commands')
-  try {
-    await navigator.clipboard.writeText(commands.textContent)
-    this.textContent = 'Copied'
-  } catch {
-    window.getSelection().selectAllChildren(commands)
-    this.textContent = 'Selected'
+document.querySelectorAll('[data-copy]').forEach((button) => {
+  const source = document.getElementById(button.dataset.copy)
+  button.hidden = false
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(source.textContent)
+      button.textContent = 'Copied'
+    } catch {
+      window.getSelection().selectAllChildren(source)
+      button.textContent = 'Selected'
+    }
+    setTimeout(() => (button.textContent = 'Copy'), 2000)
   }
-  setTimeout(() => (this.textContent = 'Copy'), 2000)
-}
+})
 const filters = document.querySelector('#benchmarks .filters')
 const engines = filters.querySelectorAll('button')
 const overviews = document.querySelectorAll('#benchmarks .shared')

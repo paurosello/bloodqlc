@@ -2,7 +2,7 @@
 
 [![bloodqlc — Write SQL. Get typed Blood.](site/banner.jpg)](https://paurosello.github.io/bloodqlc/bloodqlc.mp4)
 
-[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Crypt](#crypt-with-bloodqlc)
+[Website](https://paurosello.github.io/bloodqlc/) · [Agent quickstart](#use-the-agent-skill) · [SQLite example](#run-the-sqlite-example) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Crypt](#crypt-with-bloodqlc)
 
 **Write SQL. Get typed Blood.**
 
@@ -13,7 +13,7 @@ Give a query a name.
 SELECT * FROM authors WHERE id = ?;
 ```
 
-Run `bloodqlc generate`. Now call it from [Blood](https://blood-lang.org/).
+With the [bloodqlc skill](#use-the-agent-skill), your agent checks the SQL and runs `bloodqlc generate`. Call the result from [Blood](https://blood-lang.org/).
 
 ```blood
 let author = queries.get_author(1)?
@@ -22,6 +22,20 @@ let author = queries.get_author(1)?
 In the [SQLite example](examples/authors), the ID is an `i64` and the result is an [`Author`](examples/authors/db/models.blood). The schema allows a missing bio, so `author.bio` is an `Option<str>`.
 
 bloodqlc implements the local [sqlc](https://github.com/sqlc-dev/sqlc) workflow in Blood. It reads migrations and named queries, then generates models and functions. SQLite uses an in-memory catalog. PostgreSQL and MySQL use static analysis. Generation runs locally without a database server or a separate SQL compiler.
+
+## Use the agent skill
+
+Install the [bloodqlc skill](skills/bloodqlc/SKILL.md) from your Blood project directory. The skill uses the [bloodqlc CLI](#run-the-sqlite-example). Put the binary on your `PATH` or give your agent its full path.
+
+```sh
+npx skills add paurosello/bloodqlc --skill bloodqlc
+```
+
+Try this with the [authors example](examples/authors) in Codex.
+
+> $bloodqlc Add a BookCounts query that lists each author’s name and book count. Include authors with no books. Generate the Blood code and test both cases.
+
+To check an existing project without rewriting generated files, ask `$bloodqlc` to verify only. The agent runs `bloodqlc compile`, `bloodqlc vet` if rules are configured, and `bloodqlc diff`, then `blood check` and `blood test` in the consuming package.
 
 ## Run the SQLite example
 
@@ -32,7 +46,8 @@ blood pkg fetch
 blood build -o ./bloodqlc
 ./bloodqlc compile -f examples/authors/sqlc.yaml
 ./bloodqlc generate -f examples/authors/sqlc.yaml
-(cd examples/authors && blood run)
+./bloodqlc diff -f examples/authors/sqlc.yaml
+(cd examples/authors && blood check && blood test && blood run)
 ```
 
 The example creates a fresh SQLite database in memory and prints `Ursula Le Guin — The Dispossessed`. Run `blood run -- --tour` inside `examples/authors` to see updates, filters and deletes. The example uses a [SQLite session](#sqlite-session) by default. Run `blood run -- --portable --tour` to use the portable `sql.Db` layer. See the [SQL](examples/authors/query.sql), [generated models](examples/authors/db/models.blood), [generated functions](examples/authors/db/queries.blood) and [calling program](examples/authors/main.blood).

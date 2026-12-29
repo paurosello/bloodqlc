@@ -5,7 +5,7 @@
   <title>bloodqlc — Typed SQL for Blood</title>
   <meta
     name="description"
-    content="Your coding agent writes SQL. bloodqlc checks it against your schema at compile time and generates typed Blood functions for SQLite, PostgreSQL or MySQL."
+    content="Use the bloodqlc agent skill to write SQL, generate typed Blood functions and verify queries against your SQLite, PostgreSQL or MySQL schema."
   />
   <link rel="stylesheet" href="style.css" />
   <link rel="icon" href="mark.svg" />
@@ -24,14 +24,46 @@
       <div>
         <h1>Blood<span>qlc</span></h1>
         <p>
-          Your agent writes SQL. You get <mark>typed Blood</mark>.<br />Catch query errors at
-          compile time, even when your schema changes.
+          Your agent writes SQL. You get <mark>typed Blood</mark>.<br />Use the skill to
+          check queries against your schema, generate functions and run tests.
         </p>
         <div class="actions">
-          <a class="start" href="#start">Get started ↓</a>
+          <a class="start" href="#start">Use the agent skill ↓</a>
           <a id="watch" href="bloodqlc.mp4">▶ Watch film <small>00:16</small></a>
         </div>
       </div>
+    </section>
+    <section id="start" aria-labelledby="start-title">
+      <div class="query-heading">
+        <h2 id="start-title">Agent quickstart</h2>
+        <a href="https://github.com/paurosello/bloodqlc/blob/main/skills/bloodqlc/SKILL.md">Read SKILL.md ↗</a>
+      </div>
+      <p>
+        Add the <a href="#cli">CLI ↓</a> to your <code>PATH</code>, then try the skill with the
+        <a href="https://github.com/paurosello/bloodqlc/tree/main/examples/authors">authors example&nbsp;↗</a>.
+      </p>
+      <div class="pair">
+        <div>
+          <div class="query-heading">
+            <small>1. Install in your project</small>
+            <button data-copy="install" aria-label="Copy skill install command" hidden>Copy</button>
+          </div>
+          <pre id="install">npx skills add paurosello/bloodqlc --skill bloodqlc</pre>
+        </div>
+        <div>
+          <div class="query-heading">
+            <small>2. Codex prompt</small>
+            <button data-copy="prompt" aria-label="Copy Codex prompt" hidden>Copy</button>
+          </div>
+          <pre id="prompt"><b>$bloodqlc</b> Add a BookCounts query that lists each author’s name and book count. Include authors with no books. Generate the Blood code and test both cases.</pre>
+        </div>
+      </div>
+      <p>
+        Your agent checks the SQL with <code>bloodqlc compile</code>, runs <code>bloodqlc generate</code>
+        and verifies the result with <code>bloodqlc diff</code>, <code>blood check</code>
+        and <code>blood test</code>. For a read-only check, try “<code>$bloodqlc</code> Check for
+        stale code without regenerating.”
+      </p>
     </section>
     <section id="why" aria-labelledby="why-title">
       <h2 id="why-title">Why bloodqlc?</h2>
@@ -454,14 +486,14 @@
         <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks#reproduce-all-engines">Reproduce the runs ↗</a>
       </div>
     </section>
-    <section id="start">
-      <h2>Run the SQLite example</h2>
+    <section id="cli">
+      <h2>Build the CLI and run the SQLite example</h2>
       <p>
         Install <a href="https://blood-lang.org/">Blood 0.0.24 ↗</a> and run these commands in a
         terminal.
       </p>
       <div class="shell">
-        <button id="copy">Copy</button>
+        <button data-copy="commands" aria-label="Copy SQLite example commands" hidden>Copy</button>
         <pre id="commands">
 git clone https://github.com/paurosello/bloodqlc.git
 cd bloodqlc
@@ -469,9 +501,12 @@ blood pkg fetch
 blood build -o ./bloodqlc
 ./bloodqlc compile -f examples/authors/sqlc.yaml
 ./bloodqlc generate -f examples/authors/sqlc.yaml
-(cd examples/authors && blood run)</pre>
+./bloodqlc diff -f examples/authors/sqlc.yaml
+(cd examples/authors && blood check && blood test && blood run)</pre>
       </div>
       <p>
+        For other projects, put the <code>bloodqlc</code> binary on your <code>PATH</code>
+        or give your agent its full path.
         Also targeting PostgreSQL or MySQL? See
         <a href="https://github.com/paurosello/bloodqlc#portable-sql-api">the portable API ↗</a>.
       </p>

@@ -61,7 +61,8 @@ a:hover,
 button:hover,
 span,
 b,
-#start a {
+#start a,
+#cli a {
   color: var(--red);
 }
 .hero {
@@ -176,11 +177,14 @@ code {
   align-items: center;
   justify-content: space-between;
 }
-#fix {
+#fix,
+#start button {
   color: var(--red);
   font-size: 14px;
 }
-#fix:hover {
+#fix:hover,
+#start a:hover,
+#start button:hover {
   text-decoration: underline;
 }
 #join-example.fixed .before,
@@ -240,8 +244,10 @@ pre {
 b {
   font-weight: 400;
 }
-#start p {
+#start p,
+#cli p {
   margin: 18px 0;
+  max-width: 90ch;
 }
 .shell {
   position: relative;
@@ -252,7 +258,7 @@ b {
   white-space: pre;
   overflow: auto;
 }
-#copy {
+.shell button {
   position: absolute;
   right: 18px;
   top: 24px;
@@ -347,7 +353,7 @@ video {
     padding: 0;
     margin-top: 32px;
   }
-  #copy {
+  .shell button {
     top: 12px;
   }
   small {
