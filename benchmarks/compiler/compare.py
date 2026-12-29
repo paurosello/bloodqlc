@@ -1,12 +1,35 @@
 """Measure release compiler processes against identical generated SQL fixtures."""
 import argparse
 import csv
+import re
 import statistics
 import subprocess
 import sys
 import tempfile
 import time
 from pathlib import Path
+
+
+def account_schema():
+    return "\n".join(
+        f"CREATE TABLE account_{i} (id bigint PRIMARY KEY, name TEXT, score INTEGER NOT NULL);"
+        for i in range(1000)
+    )
+
+
+def shared_cases():
+    root = Path(__file__).resolve().parents[1] / "shared"
+    schema = (root / "schema.sql").read_text()
+    source = (root / "queries.sql").read_text()
+    # Give each repetition distinct names but keep all six query shapes.
+    queries = [re.sub(r"(-- name: \w+)", rf"\g<1>{i}", source) for i in range(100)]
+    for engine in ("sqlite", "postgresql", "mysql"):
+        yield f"shared-{engine}", engine, schema, queries
+    # Mirror the original catalog stress test, using portable placeholders.
+    catalog = account_schema()
+    lookups = lookups_for_accounts(1000)
+    for engine in ("sqlite", "postgresql", "mysql"):
+        yield f"shared-catalog-{engine}", engine, catalog, lookups
 
 
 def cases():
@@ -39,10 +62,7 @@ CREATE TABLE tickets(id bigint PRIMARY KEY, labels text[] NOT NULL, watchers big
         for i in range(1000)
     ]
 
-    catalog = "\n".join(
-        f"CREATE TABLE account_{i} (id bigint PRIMARY KEY, name TEXT, score INTEGER NOT NULL);"
-        for i in range(1000)
-    )
+    catalog = account_schema()
     yield "catalog", "postgresql", catalog, [
         f"-- name: AccountById{i} :one\nSELECT * FROM account_{i} WHERE id = $1;"
         for i in range(1000)
@@ -85,7 +105,7 @@ def lookups_for_accounts(count):
     ]
 
 
-def fixture(root, engine, schema, queries, jobs=1):
+def fixture(root, engine, schema, queries, jobs=1, portable=False):
     root.mkdir()
     (root / "schema.sql").write_text(schema)
     (root / "query.sql").write_text("\n".join(queries))
@@ -98,6 +118,8 @@ def fixture(root, engine, schema, queries, jobs=1):
       blood:
         out: db{i}
 """
+        if portable:
+            config += "        emit_portable: true\n        emit_sqlite_session: false\n"
     (root / "sqlc.yaml").write_text(config)
 
 
@@ -112,7 +134,7 @@ def compare(args, writer, case, engine, schema, queries, jobs=1):
     with tempfile.TemporaryDirectory(prefix="bloodqlc-") as tmp:
         dirs = [Path(tmp) / s for s in ("before", "after")]
         for binary, root in zip(binaries, dirs):
-            fixture(root, engine, schema, queries, jobs)
+            fixture(root, engine, schema, queries, jobs, portable=case.startswith("shared-"))
             for cmd in ("compile", "generate", "diff"):
                 run(binary, cmd, root)
         # Repeated generation includes the unchanged-file check. Each binary
@@ -134,14 +156,19 @@ def main():
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--runs", type=int, default=10, help="even number of pairs per case")
-    parser.add_argument("--case", choices=[case[0] for case in cases()], action="append")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--shared", action="store_true", help="use both shared projects on every engine")
+    specialized = list(cases())
+    shared = list(shared_cases())
+    group.add_argument("--case", choices=[case[0] for case in specialized + shared], action="append")
     parser.add_argument("--command", choices=["compile", "generate", "diff"], action="append")
     args = parser.parse_args()
     if args.runs < 2 or args.runs % 2:
         parser.error("--runs must be positive and even")
     writer = csv.writer(sys.stdout, lineterminator="\n")
     writer.writerow(["case", "command", "pair", "before_ns", "after_ns"])
-    for case in cases():
+    selected = shared if args.shared else specialized
+    for case in (specialized + shared if args.case else selected):
         if not args.case or case[0] in args.case:
             compare(args, writer, *case)
 

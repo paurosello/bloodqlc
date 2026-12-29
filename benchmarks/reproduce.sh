@@ -5,12 +5,13 @@ unset CDPATH BLOOD_DB
 
 usage() {
     cat <<'EOF'
-Usage: sh benchmarks/reproduce.sh [--full] [--live] [--sessions] [--out NEW_DIR]
+Usage: sh benchmarks/reproduce.sh [--full] [--live] [--specialized] [--sessions] [--out NEW_DIR]
 
-Run compiler, portable, SQLite and SQLite copy comparisons with two pairs each.
-  --full   Run 40 compiler pairs, 24 generated program pairs and 8 copy pairs.
-  --live   Also run PostgreSQL and MySQL in disposable local Docker containers.
-           Smoke runs 2 pairs. Full runs 64 pairs twice on fresh databases.
+Run the shared compiler suite on all engines and the shared SQLite queries.
+  --live   Include PostgreSQL and MySQL queries in disposable local containers.
+  --full   Run 40 compiler and 64 query pairs instead of two per case.
+  --specialized  Also run the engine-specific compiler, portable, SQLite and
+                 copy probes. With --live, add the dialect-specific live tests.
   --sessions  Also run the Authors and AnomalyCo suites, fetching verified
               upstream fixtures when absent. Full mode can take over an hour.
   --out    Create NEW_DIR for the samples, summary.csv and run.txt.
@@ -30,12 +31,14 @@ fail() {
 baseline=2019814388495cb0fe36a1f06e1d611161634a14
 mode=smoke
 live=no
+specialized=no
 sessions=no
 out=
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --full) mode=full ;;
         --live) live=yes ;;
+        --specialized) specialized=yes ;;
         --sessions) sessions=yes ;;
         --out)
             [ -n "${2:-}" ] && [ -z "$out" ] || fail 'Specify --out once with a new directory.'
@@ -88,10 +91,11 @@ fi
 printf 'Saving samples in %s\n' "$out" >&2
 {
     printf 'mode=%s\nlive=%s\nsessions=%s\nbaseline=%s\n' "$mode" "$live" "$sessions" "$baseline"
+    printf 'specialized=%s\n' "$specialized"
     printf 'checkout='
     git rev-parse HEAD
     git status --short -- src package.blood package.lock examples/dialects tests/sqlite tests/docker \
-        benchmarks/compiler benchmarks/engines benchmarks/summarize.py benchmarks/reproduce.sh
+        benchmarks/shared benchmarks/compiler benchmarks/engines benchmarks/summarize.py benchmarks/reproduce.sh
     printf '%s\n' "$blood_version"
     python3 --version
     uname -srm
@@ -116,26 +120,34 @@ done
 before=$work/before/bloodqlc
 after=$work/after/bloodqlc
 
-# The generated probes use independent temporary projects and share Blood's
-# package cache. Populate it from the exact manifests their driver copies.
-for package in examples/dialects tests/sqlite; do
-    mkdir -p "$work/$package"
-    cp "$package/package.blood" "$package/package.lock" "$work/$package/"
-    (cd "$work/$package" && blood pkg fetch)
-done
+python3 benchmarks/compiler/compare.py "$before" "$after" --shared --runs "$runs" \
+    --command compile --command generate --command diff > "$out/shared-compiler.csv"
+set -- "$before" "$after" "$live_pairs"
+if [ "$live" = yes ]; then set -- "$@" --live; fi
+sh benchmarks/shared/run.sh "$@" > "$out/shared.csv"
+set -- "$out/shared-compiler.csv" "$out/shared.csv"
+if [ "$specialized" = yes ]; then
+    # The generated probes use independent temporary projects and share Blood's
+    # package cache. Populate it from the exact manifests their driver copies.
+    for package in examples/dialects tests/sqlite; do
+        mkdir -p "$work/$package"
+        cp "$package/package.blood" "$package/package.lock" "$work/$package/"
+        (cd "$work/$package" && blood pkg fetch)
+    done
 
-python3 benchmarks/compiler/compare.py "$before" "$after" --runs "$runs" \
-    --command compile --command generate --command diff > "$out/compiler.csv"
-python3 benchmarks/engines/compare.py "$before" "$after" --pairs "$pairs" > "$out/engines.csv"
-# Compare one row with four rows per statement using the same generator.
-python3 benchmarks/engines/compare.py "$after" "$after" --suite copy --pairs "$copy_pairs" > "$out/copy.csv"
-set -- "$out/compiler.csv" "$out/engines.csv" "$out/copy.csv"
-if [ "$live" = yes ]; then
-    sh benchmarks/engines/live.sh "$before" "$after" "$live_pairs" > "$out/live-a.csv"
-    set -- "$@" "$out/live-a.csv"
-    if [ "$mode" = full ]; then
-        sh benchmarks/engines/live.sh "$before" "$after" "$live_pairs" > "$out/live-b.csv"
-        set -- "$@" "$out/live-b.csv"
+    python3 benchmarks/compiler/compare.py "$before" "$after" --runs "$runs" \
+        --command compile --command generate --command diff > "$out/compiler.csv"
+    python3 benchmarks/engines/compare.py "$before" "$after" --pairs "$pairs" > "$out/engines.csv"
+    # Compare one row with four rows per statement using the same generator.
+    python3 benchmarks/engines/compare.py "$after" "$after" --suite copy --pairs "$copy_pairs" > "$out/copy.csv"
+    set -- "$@" "$out/compiler.csv" "$out/engines.csv" "$out/copy.csv"
+    if [ "$live" = yes ]; then
+        sh benchmarks/engines/live.sh "$before" "$after" "$live_pairs" > "$out/live-a.csv"
+        set -- "$@" "$out/live-a.csv"
+        if [ "$mode" = full ]; then
+            sh benchmarks/engines/live.sh "$before" "$after" "$live_pairs" > "$out/live-b.csv"
+            set -- "$@" "$out/live-b.csv"
+        fi
     fi
 fi
 python3 benchmarks/summarize.py "$@" > "$out/summary.csv"

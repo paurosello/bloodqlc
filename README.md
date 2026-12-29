@@ -273,31 +273,65 @@ This is a local port with a supported SQL subset. The analyzer covers common DDL
 
 ## Benchmarks
 
-Median times compare release builds on Apple silicon with [2019814](https://github.com/paurosello/bloodqlc/commit/2019814). Each row measures one call or one generation run. Speedup is the old median divided by the new median.
+[![Speedups for a SQLite page read, PostgreSQL code generation and a batched MySQL insert](site/benchmarks.svg)](https://paurosello.github.io/bloodqlc/#benchmarks)
+
+Each chart compares one workload with its own [baseline](https://github.com/paurosello/bloodqlc/commit/2019814). Speedup is the old median time divided by the new median. We used Blood 0.0.24 release builds on Apple silicon.
+
+- The [SQLite session](benchmarks/engines/README.md#direct-sqlite-sessions) stops the ordered scan when it reaches the row limit.
+- For [PostgreSQL code generation](benchmarks/shared/README.md#compiler-commands), the compiler indexes table and column names across 1,000 tables.
+- The [live MySQL insert](benchmarks/engines/README.md#end-to-end-with-postgresql-17-and-mysql-84) opts into four rows per statement. The default is one.
+
+<details>
+<summary>Median times and paired runs for the three highlights</summary>
+
+<!-- highlights:start -->
+
+| Engine | Workload | Before | After | Speedup | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SQLite | Read 257 integer pairs | 53.64 µs | 3.13 µs | **17.16×** | 24/24 |
+| PostgreSQL | Generate 1,000 lookups | 67.86 ms | 9.03 ms | **7.52×** | 40/40 |
+| MySQL | Insert 31 products | 48.06 ms | 14.42 ms | **3.33×** | 128/128 |
+
+<!-- highlights:end -->
+
+</details>
+
+### Same workload, three dialects
+
+We tested two projects on all three dialects. One has a lookup on each of 1,000 tables. The other repeats [six queries](benchmarks/shared/queries.sql) 100 times against one table. The runtime checks use 1,024 authors and the portable API.
+
+Each cell shows **speedup** and median time for [2019814](https://github.com/paurosello/bloodqlc/commit/2019814) → [378748a](https://github.com/paurosello/bloodqlc/commit/378748a). Above 1× means faster. [Filter the results by engine](https://paurosello.github.io/bloodqlc/#shared).
 
 <!-- measurements:start -->
 
-| Engine | Workload | Pairs | Before | After | Speedup |
-| --- | --- | ---: | ---: | ---: | ---: |
-| SQLite | Bound page of 257 integer pairs | 24 | 53.64 µs | 3.13 µs | 17.16× |
-| PostgreSQL | Live read of 128 tickets with arrays | 128 | 415.57 µs | 375.22 µs | 1.11× |
-| MySQL | Live insert of 31 products, groups of 4 | 128 | 48.06 ms | 14.42 ms | 3.33× |
-| SQLite | First author lookup | 96 | 2.69 µs | 2.85 µs | 0.94× |
-| SQLite | Warm author lookup | 120 | 149.97 ns | 141.34 ns | 1.06× |
-| SQLite | Portable cached update, combined build | 120 | 2.40 µs | 2.66 µs | 0.90× |
-| PostgreSQL | Live read of one ticket | 128 | 146.35 µs | 145.88 µs | 1.00× |
-| MySQL | Live read of one price | 128 | 195.94 µs | 195.55 µs | 1.00× |
-| SQLite | Generate 500 lookups | 40 | 8.75 ms | 6.87 ms | 1.27× |
-| PostgreSQL | Generate 1,000 lookups on 1,000 tables | 40 | 67.36 ms | 8.82 ms | 7.64× |
-| MySQL | Generate 200 queries with 100 columns | 40 | 54.47 ms | 12.71 ms | 4.29× |
+| 1,000 tables · 40 pairs | SQLite | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: |
+| Compile 1,000 lookups | **1.13×**<br>479.44 → 424.39 ms | **8.84×**<br>57.73 → 6.53 ms | **8.75×**<br>57.75 → 6.60 ms |
+| Generate 1,000 lookups | **1.15×**<br>487.99 → 425.78 ms | **7.52×**<br>67.86 → 9.03 ms | **7.45×**<br>68.52 → 9.20 ms |
+| Diff 1,000 lookups | **1.15×**<br>488.03 → 424.86 ms | **7.50×**<br>67.68 → 9.03 ms | **7.51×**<br>67.85 → 9.03 ms |
+
+| 1 table · 40 pairs | SQLite | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: |
+| Compile 600 queries | **1.21×**<br>7.74 → 6.41 ms | **1.29×**<br>6.00 → 4.65 ms | **1.32×**<br>5.95 → 4.52 ms |
+| Generate 600 queries | **1.36×**<br>9.68 → 7.13 ms | **1.42×**<br>7.92 → 5.59 ms | **1.42×**<br>7.93 → 5.60 ms |
+| Diff 600 queries | **1.31×**<br>9.55 → 7.29 ms | **1.46×**<br>8.01 → 5.51 ms | **1.42×**<br>7.99 → 5.62 ms |
+
+| Query checks · 64 pairs | SQLite | PostgreSQL | MySQL |
+| --- | ---: | ---: | ---: |
+| Look up one name | **1.00×**<br>3.06 → 3.06 µs | **0.99×**<br>110.00 → 111.27 µs | **0.99×**<br>186.63 → 187.87 µs |
+| Page through 32 names | **1.00×**<br>17.78 → 17.78 µs | **1.00×**<br>143.15 → 142.80 µs | **1.01×**<br>228.39 → 225.48 µs |
+| Scan 1,024 names | **1.00×**<br>112.70 → 112.89 µs | **1.00×**<br>421.86 → 420.71 µs | **0.98×**<br>1.26 → 1.29 ms |
+| Update one author | **1.01×**<br>7.29 → 7.22 µs | **1.00×**<br>99.16 → 99.02 µs | **0.95×**<br>149.12 → 156.28 µs |
+| Insert one author | **1.00×**<br>5.31 → 5.29 µs | **1.02×**<br>88.41 → 86.56 µs | **0.98×**<br>149.48 → 152.19 µs |
+| Insert 32 authors | **1.00×**<br>79.53 → 79.18 µs | **1.00×**<br>233.49 → 233.80 µs | **1.01×**<br>4.87 → 4.80 ms |
 
 <!-- measurements:end -->
 
-Live PostgreSQL and MySQL timings include local container and network costs. The 31-product insert opts into four rows per statement. Single-row writes remain the default. SQLite sessions include both first-use and warmed examples.
+Both versions generate identical functions for five of the six runtime checks. Only the batch helper changed, and both versions still issue one statement per row. SQLite runs in memory. PostgreSQL and MySQL include local network and server time. Timings exclude transaction setup and rollback.
 
-Run `sh benchmarks/reproduce.sh` from a full clone with Git, Blood 0.0.24 and Python 3.9+. See [reproduction instructions](benchmarks/README.md#reproduce-all-engines) for the full suite, live databases and offline analysis of the [raw samples](benchmarks/samples.zip).
+Run `sh benchmarks/reproduce.sh --full --live` with the [local Docker images](benchmarks/README.md#reproduce-all-engines) to repeat the shared suite. Without flags, the script checks the compiler on all three dialects and runs the SQLite queries. See the [method and results](benchmarks/shared/README.md) or [verify the samples offline](benchmarks/README.md#verify-the-published-numbers-offline).
 
-The [compiler benchmarks](benchmarks/compiler/README.md) compare `compile`, `generate` and `diff` on 14 projects. The [generated query benchmarks](benchmarks/engines/README.md) cover direct SQLite sessions, PostgreSQL and MySQL client costs, and live database calls. Both reports include reproduction commands and full result tables.
+The [engine-specific benchmarks](benchmarks/engines/README.md) separately cover direct SQLite sessions, PostgreSQL arrays, MySQL list binding and grouped inserts. The [compiler stress tests](benchmarks/compiler/README.md) cover 14 additional projects.
 
 ## Crypt with BloodQLC
 

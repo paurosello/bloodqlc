@@ -1,6 +1,6 @@
 # Compiler performance
 
-[All 42 measurements](results.csv) · [Generated query performance](../engines/README.md)
+[Shared suite across all three dialects](../shared/) · [All 42 specialized measurements](results.csv) · [Generated query performance](../engines/README.md)
 
 These timings include starting a new process, reading configuration and inputs, doing analysis and, for `generate`, producing source and comparing it with files already on disk. They compare the compiler at `2019814` with the updated implementation on the same arm64 Mac running macOS 26.6.2 and Blood 0.0.24. They do not measure executing queries on a database server.
 

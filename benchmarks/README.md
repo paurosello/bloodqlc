@@ -1,8 +1,8 @@
 # BloodQLC benchmarks
 
-[AnomalyCo migrations](anomalyco/) · [Warm results and raw samples](session/) · [First execution and reuse](first/) · [Portable controls](portable/) · [Earlier baseline](results/) · [Upstream research](research.md)
+The [shared suite](shared/) measures identical work on SQLite, PostgreSQL and MySQL. The [main table](../README.md#benchmarks) shows three compiler commands on two projects and six query workloads. Each speedup compares two BloodQLC versions on the same engine. The [full results](shared/results.csv) include medians, faster-pair counts, variation and allocation data.
 
-The [compiler comparison](compiler/README.md) covers 14 projects and three commands. The [generated query comparison](engines/README.md) includes SQLite sessions, isolated client costs and live PostgreSQL and MySQL. The [SQLite suite results](engines/sessions.csv) include first execution, reuse, and the original handwritten controls. [Crypt with BloodQLC](anomalyco/README.md#crypt-with-bloodqlc) compares 12 mail-store workloads using the same system SQLite engine.
+Separate studies cover [engine-specific queries](engines/README.md), [14 compiler projects](compiler/README.md), [SQLite sessions](engines/sessions.csv) and [Crypt’s mail store](anomalyco/README.md#crypt-with-bloodqlc).
 
 ## Reproduce all engines
 
@@ -14,14 +14,14 @@ cd bloodqlc
 sh benchmarks/reproduce.sh
 ```
 
-This short run builds the [baseline](https://github.com/paurosello/bloodqlc/commit/2019814) and the local checkout in separate directories. It runs two pairs per case, including SQLite file writes, PostgreSQL array codecs and MySQL binding. Use it to check the setup. The script prints a new output directory under `benchmarks/local` containing raw samples, version information and a summary. Use `--out PATH` for a new directory elsewhere.
+This short run builds the [baseline](https://github.com/paurosello/bloodqlc/commit/2019814) and the local checkout in separate directories. It runs two pairs per compiler command on all three dialects and two pairs per SQLite query. The script prints a new directory under `benchmarks/local` containing raw samples, version information and a summary. Use `--out PATH` for a new directory elsewhere.
 
-To repeat the full measurements, add a local Docker daemon with the images below. The SQLite application suites require curl and the system SQLite development files. The [fixture preparation](anomalyco/prepare.sh) verifies pinned upstream sources when they have not already been staged.
+To reproduce the shared table, start a local Docker daemon and run the following commands. The script uses the locally installed images and removes its disposable databases on exit.
 
 ```sh
 docker pull postgres:17-alpine
 docker pull mysql:8.4
-sh benchmarks/reproduce.sh --full --live --sessions
+sh benchmarks/reproduce.sh --full --live
 ```
 
 For the exact database images used on our arm64 host, set these variables and pull the named digests before running the script. Otherwise it uses the local image tags above.
@@ -31,20 +31,27 @@ export BLOODQLC_PG_IMAGE=postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e1
 export BLOODQLC_MYSQL_IMAGE=mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
 docker pull "$BLOODQLC_PG_IMAGE"
 docker pull "$BLOODQLC_MYSQL_IMAGE"
-sh benchmarks/reproduce.sh --full --live --sessions
+sh benchmarks/reproduce.sh --full --live
 ```
 
-Use the switches independently. `--live` starts temporary databases on random loopback ports and removes them on exit. Use a trusted development machine, as the [test credentials](../tests/docker/README.md) are public. `--sessions` adds Authors, Crypt and TodoBackend. `--full` selects the published repetition counts. With all switches, allow two hours or more on a quiet machine. Reruns reproduce the workloads and analysis. Your processor, disk sync settings, container versions and server latency will affect the times.
+| Option | What it adds |
+| --- | --- |
+| `--live` | PostgreSQL and MySQL queries on random loopback ports. Use a trusted development machine because the [fixture credentials](../tests/docker/README.md) are public. |
+| `--full` | The published repetition counts, including 64 shared query pairs and 40 compiler pairs. |
+| `--specialized` | The original 14 compiler projects, client probes and SQLite studies. Combine with `--live` for the engine-specific PostgreSQL and MySQL queries. |
+| `--sessions` | Authors, Crypt and TodoBackend. Requires curl and the system SQLite development files. The [preparation script](anomalyco/prepare.sh) verifies pinned sources. |
+
+To run every suite, use `sh benchmarks/reproduce.sh --full --live --specialized --sessions`. Allow two hours or more on a quiet machine. Reruns reproduce the workloads and analysis. Processor speed, disk sync settings, container versions and server latency affect timings.
 
 ## Verify the published numbers offline
 
-The [raw samples](samples.zip) contain CSV data only. Recompute all four reports with Python and compare them byte for byte, without a compiler or database.
+The [raw samples](samples.zip) contain CSV data only. Recompute all five reports with Python and compare them byte for byte, without a compiler or database.
 
 ```sh
 sh benchmarks/verify.sh
 ```
 
-The [replay driver](sessions.py) validates route order and checksums, including independently calibrated batches. The [summarizer](summarize.py) reports median times and paired variation. Run `python3 benchmarks/publish.py` after updating the CSVs to refresh the front page and README. The Pages workflow checks both tables before deployment.
+The [summarizer](summarize.py) checks that the shared workloads use the same sizes, call counts and checksums, and that each pair ran in the expected order. The [SQLite replay driver](sessions.py) validates route order and checksums, including independently calibrated batches. Run `python3 benchmarks/publish.py` after updating the CSVs to refresh the website, README tables and [highlight chart](../site/benchmarks.svg). The Pages workflow checks these outputs before deployment.
 
 ## Archived SQLite comparisons
 
