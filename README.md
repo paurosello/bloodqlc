@@ -171,7 +171,35 @@ Use `bloodqlc --stats generate` to see one JSON object on stderr. The flag also 
 
 ## Migrations
 
-**Migration commands and `emit_migrations` support SQLite and PostgreSQL only.** Blood's `sql.migrate` rejects MySQL because DDL can commit separately from the migration history. You can still use MySQL migration files as schema inputs for query analysis and code generation.
+**BloodQLC runs migrations on SQLite and PostgreSQL.** MySQL schema changes can commit separately from the migration history, so Blood's `sql.migrate` rejects MySQL. BloodQLC applies the same restriction to all four `migrate` commands and `emit_migrations: true`.
+
+For MySQL, keep using migration files as `schema` inputs for `compile`, `vet`, `generate` and `diff`. Leave `emit_migrations` off and apply the SQL with your existing MySQL migration tool.
+
+### Try it on a temporary SQLite database
+
+After [building the CLI](#run-the-sqlite-example), run this from the repository root. The [second job](tests/sqlite/sqlc.yaml) uses two migrations. The first creates and seeds `notes`. The second adds a `tag` column and fills it in.
+
+```sh
+(
+  set -e
+  work=$(mktemp -d)
+  export BLOODQLC_DATABASE="$work/notes.db"
+  ./bloodqlc -f tests/sqlite/sqlc.yaml migrate status --job 2
+  ./bloodqlc -f tests/sqlite/sqlc.yaml migrate up --job 2
+  ./bloodqlc -f tests/sqlite/sqlc.yaml migrate up --job 2
+  ./bloodqlc -f tests/sqlite/sqlc.yaml migrate down --job 2
+  ./bloodqlc -f tests/sqlite/sqlc.yaml migrate status --job 2
+)
+```
+
+The first `up` applies two versions. The second applies zero. After `down`, the notes table remains and the `tag` column is gone. The final status shows which version the next `up` will reapply.
+
+```text
+applied  1  notes
+pending  2  tag
+```
+
+### Add migrations to a project
 
 Point `schema` at a directory of numbered SQL files. The CLI reads the files directly. Set `emit_migrations: true` to also ship the forward SQL in your application. Only an explicit migration call applies SQL to your database. Opening a session, compiling queries and generating code never run migrations against it.
 
@@ -217,7 +245,9 @@ Pass `--database` after `migrate` or set `BLOODQLC_DATABASE`. Prefer the environ
 
 ### Embedding migrations
 
-After `bloodqlc generate`, the default SQLite session runs the embedded SQL on its own connection, including for `:memory:`. Call it outside a transaction, before using queries. It clears cached statements and returns the number of versions applied. A second call returns zero.
+With `emit_migrations: true`, `bloodqlc generate` embeds the forward SQL in `migrations.blood`. Regenerate and rebuild your application whenever you add a migration.
+
+On the default SQLite session, call `q.migrate()` outside a transaction before using queries. It runs on the session's connection, including for `:memory:`, clears cached statements and returns the number of versions applied. A second call returns zero.
 
 ```blood
 let q = db.SqliteQueries.open("library.db")?
@@ -232,6 +262,14 @@ With a SQLite or PostgreSQL `sql.Db` layer in scope, use `let applied = sql.migr
 - Use positive, unique `i64` versions in increasing schema order. Zero-pad numbers so lexical order agrees with numeric order. A name after `_` or `-` can contain ASCII letters, digits, underscores and hyphens. Creation requires one schema directory. Ordinary unnumbered schemas still work for compilation with embedding disabled.
 - Use trusted SQL files. The runner owns transaction boundaries. Omit explicit transaction statements and client commands. Put direction markers on lines of their own. The checksum covers the forward SQL, including data changes and comments, with CRLF normalized to LF and direction markers removed. Applied files must stay in place. Add a new version to change the schema.
 - Run one migrator at a time. The CLI checks that database history matches the beginning of the local sequence before applying or undoing a migration. SQLite and PostgreSQL commit each version and its history change in one transaction. Earlier successful versions remain applied if a later one fails.
+
+| What happened | How to recover |
+| --- | --- |
+| `checksum mismatch` | Restore the applied file's original forward SQL from version control. Put the correction in a new migration. |
+| `does not match local migration order` | Check the database target and `--job`, then restore any missing applied versions. Run `migrate status` again. |
+| `migrate up` failed during execution | Run `migrate status` to identify the first pending version. Fix that version or its prerequisites and retry `up`. |
+| A statement failed during `migrate down` | The version remains applied. Correct its down SQL and review the data impact before retrying. |
+| Down SQL is missing or ambiguous | Supply one inline down section or a matching `.down.sql` file for a `.up.sql` migration. Use only one format per version. |
 
 ## SQL and type mapping
 
