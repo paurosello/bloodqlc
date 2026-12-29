@@ -1,4 +1,4 @@
-"""Render the selected performance rows in the front page and README from CSV."""
+"""Render benchmark highlights, shared workloads and the Crypt comparison from CSV."""
 import argparse
 import csv
 from html import escape
@@ -7,53 +7,140 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-# Engine, displayed workload, CSV suite, case, variant.
-ROWS = [
-    ("SQLite", "Bound page of 257 integer pairs", "sqlite", "BoundPage", "257"),
-    ("PostgreSQL", "Live read of 128 tickets with arrays", "live-pg", "watchers", "128"),
-    ("MySQL", "Live insert of 31 products, groups of 4", "live-mysql", "insert", "31"),
-    ("SQLite", "First author lookup", "first", "Lookup", "session1"),
-    ("SQLite", "Warm author lookup", "session", "Lookup", "Session"),
-    ("SQLite", "Portable cached update, combined build", "portable", "UpdateCached", "Generated"),
-    ("PostgreSQL", "Live read of one ticket", "live-pg", "read", "1"),
-    ("MySQL", "Live read of one price", "live-mysql", "read", "1"),
-    ("SQLite", "Generate 500 lookups", "compiler", "sqlite", "generate"),
-    ("PostgreSQL", "Generate 1,000 lookups on 1,000 tables", "compiler", "catalog", "generate"),
-    ("MySQL", "Generate 200 queries with 100 columns", "compiler", "projection", "generate"),
+ENGINES = ("SQLite", "PostgreSQL", "MySQL")
+QUERIES = [
+    ("Look up one name", "lookup", "1"),
+    ("Page through 32 names", "page", "32"),
+    ("Scan 1,024 names", "scan", "1024"),
+    ("Update one author", "update", "1"),
+    ("Insert one author", "insert", "1"),
+    ("Insert 32 authors", "batch", "32"),
+]
+PROJECTS = [
+    ("shared-catalog-", "1,000 tables", "1,000 lookups"),
+    ("shared-", "1 table", "600 queries"),
 ]
 
 
-def engine_tables():
-    data = {}
-    for path in ["compiler/results.csv", "engines/results.csv", "engines/sessions.csv"]:
-        with (HERE / path).open(newline="") as stream:
-            for row in csv.DictReader(stream):
-                key = row["suite"], row["work"], row["variant"]
-                if key in data:
-                    raise ValueError(f"duplicate measurement {key}")
-                data[key] = row
-    html = []
+def measurements(path):
+    with (HERE / path).open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    data = {(r["suite"], r["work"], r["variant"]): r for r in rows}
+    if len(data) != len(rows):
+        raise ValueError(f"duplicate measurement in {path}")
+    return data
+
+
+def timings(row):
+    a, b = float(row["before_ns"]), float(row["after_ns"])
+    scale, unit = (1e6, "ms") if a >= 1e6 else (1e3, "µs") if a >= 1e3 else (1, "ns")
+    return f"{a/scale:.2f}", f"{b/scale:.2f}", unit, f"{a/b:.2f}"
+
+
+def highlights(shared):
+    probes = measurements("engines/results.csv")
+    cases = [
+        ("SQLite", "Read 257 integer pairs", "The session stops scanning as soon as it reaches the row limit.",
+         probes["sqlite", "BoundPage", "257"]),
+        ("PostgreSQL", "Generate 1,000 lookups", "The compiler indexes table and column names across 1,000 tables.",
+         shared["compiler", "shared-catalog-postgresql", "generate"]),
+        ("MySQL", "Insert 31 products", "The live test batches four rows per statement. The default is one.",
+         probes["live-mysql", "insert", "31"]),
+    ]
+    html, svg = [], []
     markdown = [
-        "| Engine | Workload | Pairs | Before | After | Speedup |",
+        "", "| Engine | Workload | Before | After | Speedup | Faster pairs |",
         "| --- | --- | ---: | ---: | ---: | ---: |",
     ]
-    for engine, title, suite, work, variant in ROWS:
-        row = data[suite, work, variant]
+    for i, (engine, title, note, row) in enumerate(cases):
+        before, after, unit, speedup = timings(row)
+        before, after = f"{before} {unit}", f"{after} {unit}"
+        wins = f"{row['after_wins']}/{row['pairs']}"
         a, b = float(row["before_ns"]), float(row["after_ns"])
-        pairs = int(row["pairs"])
-        scale, unit = (1e6, "ms") if a >= 1e6 else (1e3, "µs") if a >= 1e3 else (1, "ns")
-        before, after = [f"{n/scale:.2f} {unit}" for n in (a, b)]
-        speedup = f"{a/b:.2f}×"
-        markdown.append(f"| {engine} | {title} | {pairs} | {before} | {after} | {speedup} |")
+        # Both bars start at zero and use the longer time in this pair as full width.
+        baseline, updated = a / max(a, b), b / max(a, b)
+        markdown.append(f"| {engine} | {title} | {before} | {after} | **{speedup}×** | {wins} |")
         html.extend([
-            f'          <tr data-engine="{engine}">',
-            f'            <th scope="row"><small>{engine} · {pairs} pairs</small>{escape(title)}</th>',
-            f'            <td data-label="Before" style="--relative:{a/max(a,b):.4f}">{before}</td>',
-            f'            <td data-label="After" style="--relative:{b/max(a,b):.4f}">{after}</td>',
-            f'            <td data-label="Speedup">{speedup}</td>',
-            '          </tr>',
+            '        <figure>',
+            f'          <figcaption>{engine} <small>Faster in {wins} pairs</small></figcaption>',
+            f'          <div class="factor">{speedup}<span>×</span></div>',
+            f'          <h3>{escape(title)}</h3>',
+            f'          <p>{escape(note)}</p>',
+            f'          <div class="timing">Before <i style="--relative:{baseline:.4f}"></i>{before}</div>',
+            f'          <div class="timing">After <i style="--relative:{updated:.4f}"></i>{after}</div>',
+            '        </figure>',
         ])
-    return {"README.md": ["", *markdown, ""], "site/index.html": html}
+        svg.extend([
+            f'  <g transform="translate({360*i+26} 0)">',
+            f'    <text y="38">{engine}</text>',
+            f'    <text class="factor" y="115">{speedup}<tspan dx="6" fill="#ff3042">×</tspan></text>',
+            f'    <text class="job" y="154">{escape(title)}</text>',
+            f'    <text class="before" y="197">Before<tspan x="308" text-anchor="end">{before}</tspan></text>',
+            f'    <rect y="206" width="{308*baseline:.2f}" height="10" fill="url(#stripes)"/>',
+            f'    <text y="242">After<tspan x="308" text-anchor="end">{after}</tspan></text>',
+            '    <rect y="251" width="308" height="10" fill="#302d2d"/>',
+            f'    <rect y="251" width="{308*updated:.2f}" height="10" fill="#ff3042"/>',
+            '  </g>',
+        ])
+    return {"README.md": [*markdown, ""], "site/index.html": html, "site/benchmarks.svg": svg}
+
+
+def shared_workloads():
+    for prefix, context, size in PROJECTS:
+        commands = []
+        for cmd in ("compile", "generate", "diff"):
+            keys = [("compiler", prefix + engine.lower(), cmd) for engine in ENGINES]
+            commands.append((f"{cmd.title()} {size}", keys))
+        yield context, size, 40, commands
+    checks = []
+    for title, work, variant in QUERIES:
+        keys = [("shared-" + engine.lower(), work, variant) for engine in ENGINES]
+        checks.append((title, keys))
+    yield "Query checks", "1,024 authors", 64, checks
+
+
+def engine_tables(shared):
+    data = shared.copy()
+    html, markdown = [], []
+    for context, size, pairs, cases in shared_workloads():
+        summary = f"{context} · {size}"
+        opened = "" if html else " open"
+        html.extend([
+            f'      <details{opened}>',
+            f'        <summary>{summary} <small>{pairs} pairs per engine</small></summary>',
+            f'        <table class="shared" aria-label="{summary}">',
+            '          <thead>',
+            '            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>',
+            '          </thead>',
+            '          <tbody>',
+        ])
+        markdown.extend([
+            "", f"| {context} · {pairs} pairs | SQLite | PostgreSQL | MySQL |",
+            "| --- | ---: | ---: | ---: |",
+        ])
+        for title, keys in cases:
+            html.extend([
+                '            <tr>',
+                f'              <th scope="row">{escape(title)}</th>',
+            ])
+            cells = [title]
+            for engine, key in zip(ENGINES, keys):
+                row = data.pop(key)
+                if int(row["pairs"]) != pairs:
+                    raise ValueError(f"expected {pairs} pairs for {key}")
+                before, after, unit, speedup = timings(row)
+                times = f"{before} → {after} {unit}"
+                cells.append(f"**{speedup}×**<br>{times}")
+                html.append(
+                    f'              <td data-label="{engine}" data-before="{before} {unit}" '
+                    f'data-after="{after} {unit}">{speedup}×<small>{times}</small></td>'
+                )
+            markdown.append("| " + " | ".join(cells) + " |")
+            html.append('            </tr>')
+        html.extend(['          </tbody>', '        </table>', '      </details>'])
+    if data:
+        raise ValueError(f"unpublished shared measurements: {list(data)}")
+    return {"README.md": [*markdown, ""], "site/index.html": html}
 
 
 MAIL = [
@@ -136,7 +223,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail if any table is stale")
     args = parser.parse_args()
-    publish("measurements", engine_tables(), args.check)
+    shared = measurements("shared/results.csv")
+    publish("highlights", highlights(shared), args.check)
+    publish("measurements", engine_tables(shared), args.check)
     publish("crypt", crypt_tables(), args.check)
 
 

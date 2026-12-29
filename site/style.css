@@ -61,7 +61,8 @@ a:hover,
 button:hover,
 span,
 b,
-#start a {
+#start a,
+#cli a {
   color: var(--red);
 }
 .hero {
@@ -176,11 +177,14 @@ code {
   align-items: center;
   justify-content: space-between;
 }
-#fix {
+#fix,
+#start button {
   color: var(--red);
   font-size: 14px;
 }
-#fix:hover {
+#fix:hover,
+#start a:hover,
+#start button:hover {
   text-decoration: underline;
 }
 #join-example.fixed .before,
@@ -240,8 +244,10 @@ pre {
 b {
   font-weight: 400;
 }
-#start p {
+#start p,
+#cli p {
   margin: 18px 0;
+  max-width: 90ch;
 }
 .shell {
   position: relative;
@@ -252,7 +258,7 @@ b {
   white-space: pre;
   overflow: auto;
 }
-#copy {
+.shell button {
   position: absolute;
   right: 18px;
   top: 24px;
@@ -347,7 +353,7 @@ video {
     padding: 0;
     margin-top: 32px;
   }
-  #copy {
+  .shell button {
     top: 12px;
   }
   small {
@@ -365,6 +371,120 @@ video {
 }
 .bench-heading {
   justify-content: space-between;
+  scroll-margin-top: 36px;
+}
+.highlights {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  margin: 28px 0 42px;
+  background: #151414;
+}
+.highlights figure {
+  display: grid;
+  grid-template-rows: subgrid;
+  grid-row: span 6;
+  margin: 0;
+  min-width: 0;
+  padding: clamp(18px, 2.2vw, 30px);
+}
+.highlights figure + figure {
+  border-left: var(--line);
+}
+.highlights figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 8px;
+  font-size: 17px;
+}
+.highlights .factor {
+  font: clamp(65px, 7.3vw, 100px)/1.1 Anton;
+  letter-spacing: -0.01em;
+  margin: 22px 0;
+}
+.factor span {
+  margin-left: 0.06em;
+  vertical-align: 0.11em;
+}
+.highlights h3 {
+  font-size: clamp(19px, 2.2vw, 28px);
+  text-wrap: balance;
+}
+.benchmark .highlights p {
+  font-size: 14px;
+  margin: 10px 0 24px;
+  text-wrap: pretty;
+}
+.timing {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  row-gap: 4px;
+  font-size: 14px;
+  color: #b6b0ad;
+}
+.timing i {
+  order: 1;
+  width: 100%;
+  height: 10px;
+  background: #292626;
+}
+.timing i::before {
+  content: '';
+  display: block;
+  width: calc(100% * var(--relative));
+  height: 100%;
+  background: repeating-linear-gradient(-60deg, #989290 0 2px, transparent 2px 5px);
+}
+.timing + .timing {
+  margin-top: 12px;
+  color: #f3efe9;
+}
+.timing + .timing i::before {
+  background: var(--red);
+}
+.benchmark details {
+  border-block: var(--line);
+}
+.benchmark details + details {
+  border-top: 0;
+}
+.benchmark summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 18px 0;
+  cursor: pointer;
+  list-style: none;
+}
+.benchmark summary::-webkit-details-marker {
+  display: none;
+}
+.benchmark summary::after {
+  content: '+';
+  color: var(--red);
+  font: 24px/1 Plex, monospace;
+  margin-left: 12px;
+}
+.benchmark details[open] summary::after {
+  content: '−';
+}
+.benchmark summary:hover {
+  color: var(--red);
+}
+.benchmark summary small {
+  margin-left: auto;
+}
+.benchmark details table {
+  margin-bottom: 12px;
+}
+.benchmark details tbody tr:last-child {
+  border-bottom: 0;
+}
+.benchmark .bench-note,
+.bench-links {
+  font-size: 14px;
 }
 #crypt-more {
   margin-top: 20px;
@@ -431,7 +551,76 @@ video {
 .benchmark td:nth-child(3)::after {
   background: var(--red);
 }
+.benchmark .shared :is(th, td):not(:first-child) {
+  width: 23%;
+  text-align: right;
+}
+.benchmark .shared td {
+  font: 24px/1.3 Anton;
+}
+.benchmark .shared td small {
+  font: clamp(11px, 1.5vw, 13px)/1.6 Plex, monospace;
+}
+.benchmark .shared td::after {
+  content: none;
+}
+@media (max-width: 1140px) {
+  .highlights figcaption {
+    display: block;
+  }
+}
 @media (max-width: 740px) {
+  .highlights {
+    grid-template-columns: 1fr;
+  }
+  .highlights figure {
+    grid-template-columns: 1fr auto;
+    grid-template-rows: auto;
+    grid-row: auto;
+    align-items: center;
+  }
+  .highlights :is(h3, p, .timing) {
+    grid-column: 1/-1;
+  }
+  .highlights figure + figure {
+    border-left: 0;
+    border-top: var(--line);
+  }
+  .highlights .factor {
+    margin: 0 0 10px;
+    font-size: clamp(42px, 13vw, 64px);
+  }
+  .highlights figcaption small {
+    font-size: clamp(11px, 3.2vw, 13px);
+  }
+  .benchmark .highlights p {
+    margin: 6px 0 14px;
+  }
+  .timing {
+    display: grid;
+    grid-template-columns: 6ch 1fr 8ch;
+    column-gap: 10px;
+    align-items: center;
+    text-align: right;
+  }
+  .timing i {
+    order: 0;
+  }
+  .timing + .timing {
+    margin-top: 4px;
+  }
+  .benchmark summary {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px;
+  }
+  .benchmark summary small {
+    margin: 0;
+  }
+  .benchmark summary::after {
+    grid-column: 2;
+    grid-row: 1/3;
+  }
   .filters:not([hidden]) {
     gap: 8px 16px;
   }
@@ -471,8 +660,29 @@ video {
   .benchmark td:last-child {
     font-size: 21px;
   }
+  .benchmark .shared tbody tr:not([hidden]) {
+    grid-template-columns: repeat(3, 1fr);
+  }
+  .benchmark .shared :is(th, td):not(:first-child) {
+    width: auto;
+    text-align: left;
+  }
+  .benchmark .shared td {
+    font-size: 21px;
+  }
 }
 @media (max-width: 540px) {
+  .benchmark .shared tbody tr:not([hidden]) {
+    grid-template-columns: 1fr;
+  }
+  .benchmark .shared td {
+    display: grid;
+    grid-template-columns: minmax(84px, 26%) 1fr auto;
+    align-items: center;
+  }
+  .benchmark .shared td small {
+    font-size: clamp(10px, 3.2vw, 13px);
+  }
   header {
     flex-direction: column;
     gap: 12px;

@@ -1,6 +1,6 @@
 # Generated query performance
 
-[Workload results](results.csv) · [Compiler measurements](../compiler/README.md) · [Earlier SQLite study](../performance/README.md)
+[Shared workloads on all three engines](../shared/) · [Engine-specific results](results.csv) · [Compiler measurements](../compiler/README.md) · [Earlier SQLite study](../performance/README.md)
 
 The baseline is `2019814`. Both builds use the same pinned packages and Blood 0.0.24 release mode on an arm64 Mac with macOS 26.6.2. Each workload checks result counts or checksums before comparing elapsed times. The numbers below are local medians. Expect different network, storage and server behavior in deployment.
 

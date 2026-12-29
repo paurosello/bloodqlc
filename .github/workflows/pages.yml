@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'benchmarks/shared/**'
       - 'benchmarks/compiler/results.csv'
       - 'benchmarks/engines/*.csv'
       - 'benchmarks/anomalyco/crypt.csv'

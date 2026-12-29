@@ -14,6 +14,9 @@ short values, positive integer IDs, and serial autocommit operations.
 
 The [live benchmark](../../benchmarks/engines/README.md) also uses this adapter
 to compare single-row and grouped product inserts.
+The [shared benchmark](../../benchmarks/shared/README.md) reuses the wire
+functions with a separate transaction layer for the authors fixture. It
+rolls back each write sample after checking the stored names.
 
 Use this on a trusted development machine. The disposable servers use plaintext
 connections, a fixed PostgreSQL test password and a passwordless MySQL account

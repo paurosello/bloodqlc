@@ -58,25 +58,49 @@ document.querySelector('#watch').onclick = (event) => {
 }
 document.querySelector('#close').onclick = () => film.close()
 film.onclose = () => video.pause()
-document.querySelector('#copy').onclick = async function () {
-  const commands = document.querySelector('#commands')
-  try {
-    await navigator.clipboard.writeText(commands.textContent)
-    this.textContent = 'Copied'
-  } catch {
-    window.getSelection().selectAllChildren(commands)
-    this.textContent = 'Selected'
+document.querySelectorAll('[data-copy]').forEach((button) => {
+  const source = document.getElementById(button.dataset.copy)
+  button.hidden = false
+  button.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(source.textContent)
+      button.textContent = 'Copied'
+    } catch {
+      window.getSelection().selectAllChildren(source)
+      button.textContent = 'Selected'
+    }
+    setTimeout(() => (button.textContent = 'Copy'), 2000)
   }
-  setTimeout(() => (this.textContent = 'Copy'), 2000)
-}
+})
 const filters = document.querySelector('#benchmarks .filters')
 const engines = filters.querySelectorAll('button')
-const measurements = document.querySelectorAll('#benchmarks tbody tr')
+const overviews = document.querySelectorAll('#benchmarks .shared')
+function engineTable(overview, index) {
+  if (!index) return overview
+  const table = overview.cloneNode(true)
+  table.classList.remove('shared')
+  table.setAttribute('aria-label', engines[index].textContent + ' · ' + overview.getAttribute('aria-label'))
+  const labels = ['Before', 'After', 'Speedup']
+  labels.forEach((label, i) => (table.rows[0].cells[i + 1].textContent = label))
+  for (const row of table.tBodies[0].rows) {
+    const source = row.cells[index]
+    const { before, after } = source.dataset
+    const values = [before, after, source.firstChild.textContent]
+    const max = Math.max(parseFloat(before), parseFloat(after))
+    values.forEach((value, i) => {
+      const cell = row.cells[i + 1]
+      cell.dataset.label = labels[i]
+      cell.textContent = value
+      if (i < 2) cell.style.setProperty('--relative', parseFloat(value) / max)
+    })
+  }
+  return table
+}
 engines.forEach((button, index) => {
   button.onclick = () => {
     engines.forEach((item) => item.setAttribute('aria-pressed', item === button))
-    measurements.forEach((row) => {
-      row.hidden = index !== 0 && row.dataset.engine !== button.textContent
+    document.querySelectorAll('#benchmarks table').forEach((table, i) => {
+      table.replaceWith(engineTable(overviews[i], index))
     })
   }
 })

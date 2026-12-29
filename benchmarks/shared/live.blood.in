@@ -1,0 +1,51 @@
+namespace dialects
+
+// MySQL does not accept START TRANSACTION as a prepared statement. Only
+// fixed transaction commands use COM_QUERY, outside the timed interval.
+priv fn transaction_command(fd: std.os.Fd, command: str) needs { std.sys.Net, std.sys.Stdio } fails { sql.Error } {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(3)
+    b.push_str(command)
+    send_packet(fd, 0, b)?
+    if packet(fd)?[0] != 0 { fail sql.Error.Decode }
+}
+
+// The test wire client uses one serial connection. Only this fixture needs
+// explicit transactions, always rolled back after the stored rows are checked.
+priv layer Authors(fd: std.os.Fd): sql.Db needs { std.sys.Net, std.sys.Stdio } {
+    fn dialect() -> sql.Dialect { .Mysql }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        if (tx != .Auto && tx != .In(1)) || kind == .Returning { fail sql.Error.Usage }
+        execute(fd, s, params, kind, "name")?
+    }
+    fn exec_script(s: str) fails { sql.Error } { let _ = execute(fd, s, [], .Exec)? }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } {
+        if mode != .Deferred { fail sql.Error.Usage }
+        transaction_command(fd, "START TRANSACTION")?
+        1
+    }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+    fn rollback(id: u64) fails { sql.Error } {
+        if id != 1 { fail sql.Error.Usage }
+        transaction_command(fd, "ROLLBACK")?
+    }
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { sql.Error, std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let rounds = std.num.parse_u64(args[2]) ?? 0
+    let schema = std.sys.Fs.read_text("schema.sql")?
+    let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
+        postgresql.suite("postgresql", schema, rounds)?
+    }
+    let port = std.num.parse_u16(args[1]) ?? 0
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    login(fd)?
+    provide { Authors(fd) } {
+        mysql.suite("mysql", schema, rounds)?
+    }
+}

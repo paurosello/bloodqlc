@@ -43,10 +43,40 @@ def generated(rows):
         yield key, pair, list(map(statistics.median, zip(*rounds.values())))
 
 
-def live(rows):
+def shared(rows):
+    # Check the whole matrix, including the discarded warmup. A matching
+    # before/after checksum alone would miss differences between engines.
+    cases = {"lookup": (1, 64), "page": (32, 32), "scan": (1024, 4),
+             "update": (1, 32), "insert": (1, 32), "batch": (32, 2)}
+    seen = defaultdict(list)
+    checksums = {}
+    samples = list(rows)
+    for row in samples:
+        engine, work = row["shared_engine"], row["work"]
+        if cases.get(work) != (int(row["rows"]), int(row["calls"])):
+            raise ValueError(f"unexpected shared workload: {row}")
+        if int(row["elapsed_ns"]) <= 0 or int(row["checksum"]) <= 0:
+            raise ValueError(f"invalid shared sample: {row}")
+        if checksums.setdefault(work, row["checksum"]) != row["checksum"]:
+            raise ValueError(f"different shared checksums for {work}")
+        seen[engine, work].append((int(row["round"]), row["version"]))
+    engines = {engine for engine, _ in seen}
+    if engines not in ({"sqlite"}, {"sqlite", "postgresql", "mysql"}):
+        raise ValueError("expected SQLite alone or all three engines")
+    rounds = len(next(iter(seen.values()))) // 2
+    order = [(i, v) for i in range(rounds)
+             for v in (("after", "before") if i % 2 else ("before", "after"))]
+    for engine in engines:
+        for work in cases:
+            if rounds < 3 or rounds % 2 == 0 or seen[engine, work] != order:
+                raise ValueError(f"incomplete or unbalanced shared samples for {engine} {work}")
+    yield from live(samples, "shared_engine", "shared-")
+
+
+def live(rows, column="engine", prefix="live-"):
     pairs = defaultdict(dict)
     for row in rows:
-        key = ("live-" + row["engine"], row["work"], int(row["rows"]))
+        key = (prefix + row[column], row["work"], int(row["rows"]))
         unique(pairs[key, row["round"]], row["version"], row)
     for (key, pair), versions in pairs.items():
         before, after = versions["before"], versions["after"]
@@ -77,6 +107,8 @@ def main():
                 parse = compiler
             elif "before_elapsed_ns" in fields:
                 parse = generated
+            elif "shared_engine" in fields:
+                parse = shared
             elif "engine" in fields:
                 parse = live
             elif "route" in fields and "before_ns" in fields:
