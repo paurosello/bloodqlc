@@ -1,7 +1,7 @@
 namespace bloodqlc
 
 @derive(Copy, Eq)
-priv enum Kind { Word, Quoted, Literal, Number, Bind, Symbol, Annotation }
+priv enum Kind { Word, Quoted, Literal, Number, Bind, Symbol, Annotation, Direction }
 
 /// Spans refer to the unmodified UTF-8 input. Only unquoted words are folded.
 priv struct Token {
@@ -46,6 +46,7 @@ priv fn quoted_end(s: str, start: u64, quote: u8, escapes: bool, line: u64) -> u
 }
 
 priv struct Scanner {
+    directions: bool = false
     spare: Vec<Token> = []
     pos: u64 = 0
     line: u64 = 1
@@ -77,6 +78,9 @@ priv fn next_token(mut scan: Scanner, s: str, engine: str) -> Option<Token> fail
             if comment.starts_with("name:") {
                 kind = .Annotation
                 value = comment.to_owned()
+            } else if scan.directions && c == '-' {
+                value = direction(s[start..i])
+                if value.is_empty() { skip = true } else { kind = .Direction }
             } else { skip = true }
         } else if c == '/' && n == '*' {
             i += 1

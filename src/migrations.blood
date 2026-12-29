@@ -1,0 +1,124 @@
+namespace bloodqlc
+
+/// Only whole-line comments outside SQL strings, dollar quotes and block
+/// comments can switch direction. Keep the SQL itself, including data changes.
+priv fn direction(line: str) -> str {
+    let body = std.text.trim_view(line[2..line.len()])
+    if body.is_empty() || (body.byte(0) != '+' && std.text.ascii_lower(body.byte(0)) != 'm') { return "" }
+    let marker = "--"
+    for word in std.text.words_views(body) {
+        marker.push(" ")
+        marker.push(word)
+    }
+    marker = lower(marker)
+    if among(marker, ["-- +goose down", "-- +migrate down", "-- migrate:down", "-- +dbmate down"]) { return "down" }
+    if among(marker, ["-- +goose up", "-- +migrate up", "-- migrate:up", "-- +dbmate up"]) { return "up" }
+    if marker.starts_with("-- migrate:") || marker.starts_with("-- +goose down") || marker.starts_with("-- +goose up") ||
+        marker.starts_with("-- +migrate ") || marker.starts_with("-- +dbmate ") || marker == "-- +goose no transaction" {
+        return "unsupported"
+    }
+    ""
+}
+
+priv fn split_migration(src: str, engine: str, strict: bool = true) -> (str, str) fails { Diagnostic } {
+    let scan = Scanner { directions: true }
+    let up = ""
+    let down = ""
+    let rolling_back = false
+    let start = 0u64
+    while next_token(mut scan, src, engine)? is .Some(t) {
+        if t.kind != .Direction { continue }
+        let line = t.start
+        while line > 0 && src.byte(line-1) != '\n' { line -= 1 }
+        if !src[line..t.start].trim().is_empty() {
+            if strict { fail problem("${t.line}: migration directives must be on their own lines") }
+            continue
+        }
+        if t.value == "unsupported" {
+            if strict { fail problem("${t.line}: unsupported migration directive") }
+            continue
+        }
+        if rolling_back { down.push(src[start..line]) } else { up.push(src[start..line]) }
+        rolling_back = t.value == "down"
+        start = std.num.min(t.end+1, src.len())
+    }
+    if rolling_back { down.push(src[start..src.len()]) } else { up.push(src[start..src.len()]) }
+    (move up, move down)
+}
+
+priv fn migration_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    let bytes: [u8] = name
+    for b in bytes {
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn migration_id(path: str) -> (i64, str) fails { Diagnostic } {
+    let file = std.path.file_name(path) ?? ""
+    if !file.ends_with(".sql") || file.ends_with(".down.sql") { fail problem("$path: expected a numbered SQL migration") }
+    let end = file.len() - (if file.ends_with(".up.sql") { 7u64 } else { 4u64 })
+    let i = 0u64
+    while i < end && std.text.is_ascii_digit(file.byte(i)) { i += 1 }
+    let version = std.num.parse_i64(file[0..i]) ?? 0
+    if version <= 0 || (i < end && file.byte(i) != '_' && file.byte(i) != '-') {
+        fail problem("$path: expected a positive version, e.g. 000001_create_users.sql")
+    }
+    let name = if i == end { file[0..i].clone() } else { file[i+1..end].clone() }
+    if !migration_name(name) { fail problem("$path: expected a migration name using letters, digits, '_' or '-'") }
+    (version, move name)
+}
+
+/// Transaction boundaries belong to the runner. Preflight every script
+/// before applying the first version. Reuse the SQL scanner for triggers,
+/// quoted semicolons and PostgreSQL function bodies.
+priv fn migration_statements(path: str, script: str, engine: str) -> Vec<Statement> fails { Diagnostic } {
+    if script.contains("\0") || script.contains("\r") { fail problem("$path: unexpected NUL or bare carriage return") }
+    let result = statements(path, script, engine, false) catch {
+        Diagnostic { message } => fail problem("$path:$message")
+    }
+    if result.is_empty() { fail problem("$path: empty migration") }
+    for stmt in result {
+        let verb = at(stmt.tokens, 0)
+        if among(verb, ["begin", "start", "end", "commit", "rollback", "abort", "savepoint", "release"]) ||
+            (verb == "prepare" && at(stmt.tokens, 1) == "transaction") {
+            fail problem("$path:${stmt.line}: migrations cannot manage transactions")
+        }
+    }
+    move result
+}
+
+/// Match sql.migrate. MySQL can commit DDL separately from its history row.
+priv fn validate_migration_engine(engine: str) fails { Diagnostic } {
+    if engine == "mysql" {
+        fail problem("MySQL migrations are unsupported because DDL can commit implicitly. Use SQLite or PostgreSQL for migrations")
+    }
+}
+
+priv struct MigrationPlan {
+    steps: Vec<sql.Migration> = []
+    /// One source per version. A separate .down.sql is read only on rollback.
+    undo: Vec<Source> = []
+}
+
+priv fn migration_plan(inputs: Vec<Source>, engine: str) -> MigrationPlan fails { Diagnostic } {
+    validate_migration_engine(engine)?
+    let plan = MigrationPlan {}
+    let previous = 0i64
+    for input in inputs {
+        if input.path.ends_with(".down.sql") { continue }
+        let (version, name) = migration_id(input.path)?
+        if version <= previous { fail problem("${input.path}: migration versions must increase in schema order (previous $previous)") }
+        previous = version
+        let text = input.text.replace("\r\n", "\n")
+        let (up, down) = split_migration(text, engine) catch {
+            Diagnostic { message } => fail problem("${input.path}:$message")
+        }
+        let _ = migration_statements(input.path, up, engine)?
+        plan.steps.push(sql.Migration { version, name: move name, up: move up })
+        plan.undo.push(Source { path: input.path.clone(), text: move down })
+    }
+    if plan.steps.is_empty() { fail problem("expected at least one migration") }
+    move plan
+}

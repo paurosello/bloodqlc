@@ -413,7 +413,7 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
     out.push("}\n")
 }
 
-priv fn generate(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Output> fails { Diagnostic } {
+priv fn generate(db: Catalog, queries: Vec<Query>, o: Options, inputs: Vec<Source> = []) -> Vec<Output> fails { Diagnostic } {
     check_copyfrom_rows(o.copyfrom_rows)?
     for key in o.rename.keys_view() {
         let v = o.rename.get(key) ?? ""
@@ -444,6 +444,14 @@ priv fn generate(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Output> fa
     }
     if o.crypt_sqlite && !session_enabled(db.engine, o) { fail problem("crypt_sqlite requires an enabled SQLite session") }
     let session = SessionEmitter {}
+    if o.migrations {
+        let _ = symbols.insert("migrations")
+        if session_enabled(db.engine, o) && !o.crypt_sqlite {
+            let _ = symbols.insert("migrate")
+            if !symbols.insert("MigrationDb") { fail problem("reserved migration name 'MigrationDb'") }
+            session.bind = true
+        }
+    }
     if queries.len() >= 32 {
         // Reserve for the shared function skeletons. Projection code and
         // variable-length SQL can grow the same buffers as needed.
@@ -459,10 +467,12 @@ priv fn generate(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Output> fa
     for q in queries { emit_function(mut methods, db, q, o, mut symbols, mut helpers, mut session)? }
     if o.crypt_sqlite { emit_crypt_session(mut methods, session, symbols)? }
     else if session_enabled(db.engine, o) { emit_sqlite_session(mut methods, session, symbols)? }
-    [
+    let files: Vec<Output> = [
         Output { path: "models.blood", content: move models },
         Output { path: "queries.blood", content: move methods },
     ]
+    if o.migrations { files.push(emit_migrations(migration_plan(inputs, db.engine)?, db.engine, o)) }
+    move files
 }
 
 test "generate typed Blood functions" {
