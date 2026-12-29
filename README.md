@@ -171,6 +171,8 @@ Use `bloodqlc --stats generate` to see one JSON object on stderr. The flag also 
 
 ## Migrations
 
+**Migration commands and `emit_migrations` support SQLite and PostgreSQL only.** Blood's `sql.migrate` rejects MySQL because DDL can commit separately from the migration history. You can still use MySQL migration files as schema inputs for query analysis and code generation.
+
 Point `schema` at a directory of numbered SQL files. The CLI reads the files directly. Set `emit_migrations: true` to also ship the forward SQL in your application. Only an explicit migration call applies SQL to your database. Opening a session, compiling queries and generating code never run migrations against it.
 
 ```yaml
@@ -212,7 +214,6 @@ Pass `--database` after `migrate` or set `BLOODQLC_DATABASE`. Prefer the environ
 | --- | --- | --- |
 | SQLite | File path relative to the working directory | Blood SQLite. Status leaves missing files untouched. |
 | PostgreSQL | PostgreSQL connection URL | Blood's `sql.pg` adapter |
-| MySQL | Database name using letters, digits, underscores or hyphens | The `mysql` client on `PATH`. Configure host, user and authentication through its normal client settings. |
 
 ### Embedding migrations
 
@@ -224,14 +225,13 @@ defer { assert db.SqliteQueries.close(move q) }
 let applied = q.migrate()?
 ```
 
-With a SQLite or PostgreSQL `sql.Db` layer in scope, use `let applied = sql.migrate(db.migrations())?`. Both APIs share the CLI's forward checksums and `schema_migrations` table. The Crypt session emits the migration list only. Use the CLI for MySQL execution and for rollbacks on all engines. If you disable embedding later, remove the old generated `migrations.blood` file from the output directory.
+With a SQLite or PostgreSQL `sql.Db` layer in scope, use `let applied = sql.migrate(db.migrations())?`. Both APIs share the CLI's forward checksums and `schema_migrations` table. The Crypt session emits the migration list only. Use the CLI for rollbacks on either engine. If you disable embedding later, remove the old generated `migrations.blood` file from the output directory.
 
 ### Ordering and recovery
 
 - Use positive, unique `i64` versions in increasing schema order. Zero-pad numbers so lexical order agrees with numeric order. A name after `_` or `-` can contain ASCII letters, digits, underscores and hyphens. Creation requires one schema directory. Ordinary unnumbered schemas still work for compilation with embedding disabled.
-- Use trusted SQL files. The runner owns transaction boundaries. Omit explicit transaction statements and client commands such as `DELIMITER`. Put direction markers on lines of their own. The checksum covers the forward SQL, including data changes and comments, with CRLF normalized to LF and direction markers removed. Applied files must stay in place. Add a new version to change the schema.
+- Use trusted SQL files. The runner owns transaction boundaries. Omit explicit transaction statements and client commands. Put direction markers on lines of their own. The checksum covers the forward SQL, including data changes and comments, with CRLF normalized to LF and direction markers removed. Applied files must stay in place. Add a new version to change the schema.
 - Run one migrator at a time. The CLI checks that database history matches the beginning of the local sequence before applying or undoing a migration. SQLite and PostgreSQL commit each version and its history change in one transaction. Earlier successful versions remain applied if a later one fails.
-- **MySQL DDL can commit partway through a script.** The CLI records `dirty-up-<checksum>` or `dirty-down-<checksum>` before execution. An interruption blocks further runs. Inspect the database and restore a backup or reconcile the affected version manually. Keep the plain checksum only if that version is fully applied. Remove its history row only if all its effects have been undone.
 
 ## SQL and type mapping
 
@@ -274,7 +274,7 @@ All settings below belong under `gen.blood`.
 | `omit_unused_structs` | `false` | Keep only table models returned or embedded by a query |
 | `emit_exported_queries` | `false` | Expose SQL constants, including the unexpanded template for slice queries |
 | `emit_prepared_queries` | `true` | Assign nonzero statement IDs for adapter caching of fixed SQL shapes |
-| `emit_migrations` | `false` | Embed numbered forward migrations. The library option is `migrations`. |
+| `emit_migrations` | `false` | Embed numbered forward migrations for SQLite or PostgreSQL. The library option is `migrations`. |
 | `emit_visitors` | `false` | Add row callbacks for read-only `:many` queries. The library option is `visitors`. |
 | `copyfrom_rows` | `1` | Maximum rows per eligible `:copyfrom` insert, from 1 to 1024 |
 | `emit_sqlite_session` | `true` for SQLite | Generate `SqliteQueries` on a dedicated connection |
@@ -334,7 +334,7 @@ blood run -- generate -f tests/sqlite/sqlc.yaml
 
 SQLite compilation applies schema DDL to an isolated in-memory `bsqlite` catalog and prepares the rewritten queries without stepping them. The SQLite example supports both `SqliteQueries` and `sql.sqlite.Memory`. The [dialect tests](examples/dialects/queries_tests.blood) use `sql.Recorder` to check SQL, parameter ordering, conversions and batch behavior for PostgreSQL and MySQL. Those two engines use static analysis. A compatible database layer is needed for live execution.
 
-With Docker available, run `sh tests/docker/run.sh` for [live PostgreSQL and MySQL checks](tests/docker/README.md) using disposable local databases. Run `sh tests/migrations/run.sh` to exercise creation, status, execution, rollback and recovery on all three engines.
+With Docker available, run `sh tests/docker/run.sh` for [live PostgreSQL and MySQL checks](tests/docker/README.md) using disposable local databases. Run `sh tests/migrations/run.sh` to exercise creation, status, execution, rollback and recovery on SQLite and PostgreSQL.
 
 This is a local port with a supported SQL subset. The analyzer covers common DDL, migrations, CRUD, joins, aggregates, views, nonrecursive CTEs, derived tables, correlated subqueries and compound queries. It does not implement every vendor grammar, extension or type coercion. SQLite statements must also be supported by the pinned Blood SQLite engine.
 

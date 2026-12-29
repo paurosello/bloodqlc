@@ -42,7 +42,7 @@ test "embedded migrations are opt in for the library and reusable schemas" {
         Source { path: "001_create.down.sql", text: "DROP TABLE books;" },
     ]
     let reads: Vec<Source> = [Source { path: "q.sql", text: "-- name: Books :many\nSELECT * FROM books;" }]
-    for engine in ["sqlite", "mysql", "postgresql"] {
+    for engine in ["sqlite", "postgresql"] {
         let db = Schema.parse(engine, inputs)?
         assert db.compile(reads)?.len() == 2
         let o = Options { migrations: true }
@@ -64,9 +64,7 @@ test "migration history must match the complete local prefix" {
     let first = Applied { version: 1, checksum: sql.Migration.checksum("SELECT 1") }
     verify_history(plan, [first.clone()])?
     assert (try verify_history(plan, [Applied { version: 2, checksum: sql.Migration.checksum("SELECT 2") }])).is_err()
-    for sum in ["dirty-up-test", "dirty-down-test", "edited"] {
-        assert (try verify_history(plan, [Applied { version: 1, checksum: sum.clone() }])).is_err()
-    }
+    assert (try verify_history(plan, [Applied { version: 1, checksum: "edited" }])).is_err()
     assert (try verify_history(plan, [first.clone(), first.clone()])).is_err()
 }
 
@@ -123,6 +121,44 @@ test "SQLite CLI respects explicit targets and rolls back only the latest versio
             provide { sql.sqlite.Open("books.db", .{}) } {
                 assert sql.scalar<i64>("SELECT COUNT(*) FROM books", [])? == 0
             }
+        }
+    }
+}
+
+test "MySQL still reads migration files for queries but refuses embedded migrations" {
+    let inputs: Vec<Source> = [Source {
+        path: "01_books.sql",
+        text: "-- +goose Up\nCREATE TABLE books(id int primary key);\n-- +goose Down\nDROP TABLE books;",
+    }]
+    let queries: Vec<Source> = [Source { path: "q.sql", text: "-- name: Books :many\nSELECT * FROM books;" }]
+    let db = Schema.parse("mysql", inputs)?
+    assert db.compile(queries)?.len() == 2
+    let opts = Options { migrations: true }
+    let .Err(err) = try db.compile(queries, opts) else { fail problem("embedded MySQL migrations") }
+    assert err.message.contains("MySQL migrations are unsupported")
+    assert (try compile("mysql", inputs, queries, opts)).is_err()
+    let yaml = "version: 2\nsql:\n- {engine: mysql, schema: steps, queries: q.sql, gen: {blood: {out: db, emit_migrations: true}}}"
+    assert (try config(yaml)).is_err()
+    assert config(yaml.replace("true", "false"))?.len() == 1
+}
+
+test "all MySQL migration commands fail before reading schema files or opening a database" {
+    provide { std.sys.Host } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.write_text("sqlc.yaml", "version: 2\nsql:\n- {engine: mysql, schema: steps, queries: missing.sql}")?
+            for action in ["create", "status", "up", "down"] {
+                let args: Vec<str> = ["migrate", action.clone()]
+                if action == "create" { args.push("books") }
+                cli(args) catch {
+                    Diagnostic { message } => {
+                        assert message.contains("MySQL migrations are unsupported")
+                        continue
+                    }
+                    _ => ?
+                }
+                fail problem("accepted migrate $action on MySQL")
+            }
+            assert !std.sys.Fs.exists("steps")?
         }
     }
 }

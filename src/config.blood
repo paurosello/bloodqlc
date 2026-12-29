@@ -117,6 +117,7 @@ priv fn config(source: str) -> Vec<Job> fails { Diagnostic } {
             output = .Some(options(doc, t, false, engine)?)
         }
         if output is .Some(o) {
+            if o.migrations { validate_migration_engine(engine)? }
             if o.sqlite_session && engine != "sqlite" { fail problem("emit_sqlite_session requires the SQLite engine") }
         }
         jobs.push(Job {

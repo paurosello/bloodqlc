@@ -85,11 +85,15 @@ priv fn migration_statements(path: str, script: str, engine: str) -> Vec<Stateme
             (verb == "prepare" && at(stmt.tokens, 1) == "transaction") {
             fail problem("$path:${stmt.line}: migrations cannot manage transactions")
         }
-        if engine == "mysql" && among(verb, ["delimiter", "use", "source", "\\"]) {
-            fail problem("$path:${stmt.line}: unsupported MySQL client command")
-        }
     }
     move result
+}
+
+/// Match sql.migrate. MySQL can commit DDL separately from its history row.
+priv fn validate_migration_engine(engine: str) fails { Diagnostic } {
+    if engine == "mysql" {
+        fail problem("MySQL migrations are unsupported because DDL can commit implicitly. Use SQLite or PostgreSQL for migrations")
+    }
 }
 
 priv struct MigrationPlan {
@@ -99,6 +103,7 @@ priv struct MigrationPlan {
 }
 
 priv fn migration_plan(inputs: Vec<Source>, engine: str) -> MigrationPlan fails { Diagnostic } {
+    validate_migration_engine(engine)?
     let plan = MigrationPlan {}
     let previous = 0i64
     for input in inputs {

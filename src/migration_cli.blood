@@ -65,9 +65,6 @@ priv struct Applied {
 priv fn verify_history(plan: MigrationPlan, applied: Vec<Applied>) fails { Diagnostic } {
     for i in 0..applied.len() {
         let row = applied[i]
-        if row.checksum.starts_with("dirty-") {
-            fail problem("version ${row.version} has an interrupted MySQL migration (${row.checksum}). Inspect the schema and reconcile schema_migrations before retrying")
-        }
         if i >= plan.steps.len() || row.version != plan.steps[i].version {
             fail problem("database version ${row.version} does not match local migration order")
         }
@@ -159,12 +156,13 @@ priv fn run_postgres(plan: MigrationPlan, action: str, url: str) -> str
 }
 
 priv fn migrate_cli(path: str, args: MigrationArgs) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Diagnostic, std.sys.IoError } {
     let jobs = config(read(path)?)?
     if args.job == 0 && jobs.len() != 1 { fail problem("select a SQL entry with --job NUMBER (starting at 1)") }
     if args.job > jobs.len() { fail problem("no SQL entry ${args.job}") }
     let job = jobs[if args.job == 0 { 0u64 } else { args.job-1 }]
+    validate_migration_engine(job.engine)?
     let base = parent_dir(path)
     if args.action == "create" {
         if !args.database.is_empty() { fail problem("migrate create does not take --database") }
@@ -173,7 +171,6 @@ priv fn migrate_cli(path: str, args: MigrationArgs) -> str
     let db = if args.database.is_empty() { std.sys.Env.var("BLOODQLC_DATABASE") ?? "" } else { args.database.clone() }
     if db.is_empty() { fail problem("migrate ${args.action} requires --database or BLOODQLC_DATABASE") }
     let plan = migration_plan(sources(base, job.schema)?, job.engine)?
-    if job.engine == "mysql" { return run_mysql(plan, args.action, db)? }
     try {
         if job.engine == "sqlite" { run_sqlite(plan, args.action, db)? }
         else { run_postgres(plan, args.action, db)? }

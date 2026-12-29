@@ -20,10 +20,11 @@ Options:
   -f, --file PATH   Select a configuration file (sqlc.yaml, sqlc.yml, sqlc.json)
       --stats       Emit JSON metrics on stderr for compile, generate, diff or vet
       --job NUMBER  Select a migration config entry (1-based)
-      --database DB SQLite path, PostgreSQL URL or MySQL database name
+      --database DB SQLite path or PostgreSQL URL
                     (defaults to BLOODQLC_DATABASE, use env for secrets)
   -h, --help        Show help
 
+Migrations support SQLite and PostgreSQL only.
 PostgreSQL and MySQL use sql.Db. SQLite generates SqliteQueries by default.
 Set emit_portable: true to include the sql.Db functions alongside the session.
 "#
@@ -106,7 +107,7 @@ priv fn publish(all: Vec<Output>, diff: bool) -> u8 needs { std.sys.Fs, std.sys.
 }
 
 priv fn cli(args: Vec<str>) -> u8
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
     fails { Diagnostic, std.sys.IoError } {
     let migration = MigrationArgs {}
     let command = ""
