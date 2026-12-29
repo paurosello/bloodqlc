@@ -70,19 +70,6 @@ priv fn files(base: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails
     result
 }
 
-priv fn migration(src: str) -> str {
-    let out = ""
-    let down = false
-    for line in std.text.lines_views(src) {
-        let trimmed = std.text.trim_view(line)
-        let directive = if trimmed.starts_with("--") { lower(trimmed.to_owned()) } else { "" }
-        if among(directive, ["-- +goose down", "-- +migrate down", "-- migrate:down", "-- +dbmate down"]) { down = true }
-        if among(directive, ["-- +goose up", "-- +migrate up", "-- migrate:up", "-- +dbmate up"]) { down = false }
-        if !down { out.push(line); out.push("\n") }
-    }
-    out
-}
-
 priv fn sources(base: str, paths: Vec<str>) -> Vec<Source> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
     let inputs: Vec<Source> = []
     for path in files(base, paths)? {
@@ -114,7 +101,12 @@ priv fn scan_source(input: Source, engine: str, query: bool, consume: (mut State
     let directives = !query && input.text.contains("--")
     let normalized = if crlf { input.text.replace("\r\n", "\n") } else { "" }
     let text: view str = if crlf { normalized } else { input.text }
-    let up = if directives { migration(text) } else { "" }
+    let up = if directives {
+        let (forward, _) = split_migration(text, engine, false) catch {
+            Diagnostic { message } => fail problem("${input.path}:$message")
+        }
+        move forward
+    } else { "" }
     let src: view str = if directives { up } else { text }
     let scan = Scanner {}
     while scan_statement(mut scan, input.path, src, engine, query)? is .Some(stmt) {
@@ -133,20 +125,28 @@ priv struct Ddl {
     sql: str
 }
 
-/// An immutable catalog shared by independent compilations. Keep just the
-/// SQLite DDL needed to recreate the validation database, never its handles.
+/// A reusable catalog retains sources for optional migration emission and
+/// SQLite DDL for validation. No open database handles are retained.
 pub struct Schema {
     priv db: Catalog
     priv ddl: Vec<Ddl>
+    priv inputs: Vec<Source> = []
 }
 
 /// Apply migrations to the static catalog. SQLite engine validation occurs
 /// together with query preparation on each call to Schema.compile.
 pub fn Schema.parse(engine: str, schema: Vec<Source>) -> Schema fails { Diagnostic } {
+    let parsed = parse_catalog(engine, schema)?
+    parsed.inputs = schema.clone()
+    move parsed
+}
+
+priv fn parse_catalog(engine: str, schema: Vec<Source>) -> Schema fails { Diagnostic } {
     validate_engine(engine)?
     let db = Catalog { engine: engine.clone() }
     let ddl: Vec<Ddl> = []
     for input in schema {
+        if input.path.ends_with(".down.sql") { continue }
         scan_source(input, engine, false, { mut stmt =>
             apply_schema(mut db, stmt) catch {
                 Diagnostic { message } => { return .Some(problem("${stmt.path}:${stmt.line}: $message")) }
@@ -185,7 +185,7 @@ priv fn analyze_inputs(schema: Schema, inputs: Vec<Source>, keep_original: bool 
 /// Compile an independent query set against a previously parsed schema.
 pub fn Schema.compile(schema: Schema, queries: Vec<Source>, options: Options = Options {}) -> Vec<Output> fails { Diagnostic } {
     validate_namespace(options.package_name)?
-    generate(schema.db, analyze_inputs(schema, queries)?, options)?
+    generate(schema.db, analyze_inputs(schema, queries)?, options, schema.inputs)?
 }
 
 priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -194,6 +194,9 @@ priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.F
     let jobs = config(source) catch {
         Diagnostic { message } => { fail problem("$config_path: $message") }
     }
+    let retain = for job in jobs {
+        if job.options is .Some(settings) && settings.migrations { break true }
+    } else { false }
     let all: Vec<Output> = []
     let paths: Set<str> = Set.new()
     // Consecutive jobs often generate multiple packages or use separate
@@ -205,9 +208,16 @@ priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.F
         let checking = command == "compile" || command == "vet"
         if checking || jobs.len() > 1 {
             let reuse = i > 0 && job.engine == jobs[i-1].engine && job.schema == jobs[i-1].schema
-            if !reuse { schema = Schema.parse(job.engine, sources(base, job.schema)?)? }
+            if !reuse {
+                let inputs = sources(base, job.schema)?
+                schema = parse_catalog(job.engine, inputs)?
+                if retain { schema.inputs = move inputs }
+            }
             if !reuse || job.queries != jobs[i-1].queries {
                 queries = analyze_inputs(schema, sources(base, job.queries)?, command == "vet")?
+            }
+            if checking && job.options is .Some(settings) && settings.migrations {
+                let _ = migration_plan(schema.inputs, job.engine)?
             }
             if command == "vet" { vet(job, queries)? }
             if checking { continue }
@@ -216,7 +226,7 @@ priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.F
         let dir = std.path.join(base, o.out)
         let outputs = if jobs.len() == 1 {
             compile(job.engine, sources(base, job.schema)?, sources(base, job.queries)?, o)?
-        } else { generate(schema.db, queries, o)? }
+        } else { generate(schema.db, queries, o, schema.inputs)? }
         for file in move outputs {
             let path = std.path.normalize(std.path.join(dir, file.path))
             if !paths.insert(path.clone()) { fail problem("multiple packages generate $path") }
@@ -231,7 +241,8 @@ test "migration direction and filename matching" {
     assert parent_dir("cfg/sqlc.yaml") == "cfg"
     assert glob_match("00?_*.sql", "002_authors.up.sql")
     assert !glob_match("*.sql", "db.sql.bak")
-    assert !migration("-- +goose Up\nCREATE TABLE t(id int);\n-- +goose Down\nDROP TABLE t;").contains("DROP")
+    let (up, _) = split_migration("-- +goose Up\nCREATE TABLE t(id int);\n-- +goose Down\nDROP TABLE t;", "sqlite")?
+    assert !up.contains("DROP")
 }
 
 test "compile paths relative to config" {

@@ -84,6 +84,7 @@ priv fn options(doc: yaml.Doc, node: yaml.NodeId, legacy: bool, engine: str) -> 
         sqlite_session: flag(doc, node, "emit_sqlite_session", session_enabled(engine, defaults))?,
         crypt_sqlite: flag(doc, node, "crypt_sqlite")?,
         portable: flag(doc, node, "emit_portable")?,
+        migrations: flag(doc, node, "emit_migrations")?,
         visitors: flag(doc, node, "emit_visitors")?,
         copyfrom_rows,
         export_queries: flag(doc, node, "emit_exported_queries")?,

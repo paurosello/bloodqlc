@@ -1,0 +1,36 @@
+namespace session_tests
+
+test "embedded SQL and direct migrations use the same in-memory connection" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let q = notes.SqliteQueries.open(":memory:")?
+        defer { assert notes.SqliteQueries.close(move q) }
+        assert q.migrate()? == 2
+        assert q.get_note(1)?.tag == .Some("seed")
+        assert q.migrate()? == 0
+        assert q.get_note(1)?.title == "first; note"
+        q.exec_script("UPDATE schema_migrations SET checksum = 'edited' WHERE version = 1")?
+        let .Err(sql.Error.MigrationMismatch { version }) = try q.migrate() else { fail sql.Error.Internal }
+        assert version == 1
+    }
+}
+
+test "portable migration list includes only forward SQL" {
+    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+        assert sql.migrate(notes.migrations())? == 2
+        assert sql.migrate(notes.migrations())? == 0
+        assert notes.get_note(1)?.tag == .Some("seed")
+    }
+}
+
+test "failed direct migrations roll back all changes for that version" {
+    provide { std.sys.MemFs, std.sys.Clock.Live } {
+        let q = notes.SqliteQueries.open(":memory:")?
+        defer { assert notes.SqliteQueries.close(move q) }
+        // Trigger a constraint failure after CREATE TABLE and INSERT have run.
+        q.exec_script("CREATE TABLE schema_migrations(version INTEGER PRIMARY KEY, name TEXT, checksum TEXT, CHECK(version > 1))")?
+        assert (try q.migrate()).is_err()
+        q.exec_script("DROP TABLE schema_migrations")?
+        assert q.migrate()? == 2
+        assert q.get_note(1)?.tag == .Some("seed")
+    }
+}

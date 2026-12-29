@@ -1,0 +1,72 @@
+namespace bloodqlc
+
+priv fn emit_migrations(plan: MigrationPlan, engine: str, o: Options) -> Output {
+    let code = header(o)
+    code.push("\n/// Ordered forward SQL from the configured migration files.\n")
+    code.push("pub fn migrations() -> Vec<sql.Migration> {\n    [\n")
+    for step in plan.steps {
+        code.push("        sql.Migration { version: ${step.version}, name: ${literal(step.name)}, up: ${literal(step.up)} },\n")
+    }
+    code.push("    ]\n}\n")
+    if session_enabled(engine, o) && !o.crypt_sqlite { code.push(SQLITE_MIGRATIONS) }
+    Output { path: "migrations.blood", content: move code }
+}
+
+/// Adapt only the operations sql.migrate uses. Reading history and applying
+/// scripts must use the session's handle, including for :memory: databases.
+priv const SQLITE_MIGRATIONS: str = r##"
+priv layer MigrationDb(handle: u64): sql.Db needs { std.sys.Fs, std.sys.Clock } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        if kind == .Exec && params.is_empty() {
+            sqlite_check(handle, bsqlite.c_bs_exec(handle, s))?
+            return .Exec { changes: 0 }
+        }
+        let st = 0u64
+        sqlite_check(handle, bsqlite.c_bs_prepare(handle, s, mut st))?
+        defer { let _ = bsqlite.c_bs_finalize(st) }
+        if kind == .Exec {
+            for i in 0..params.len() { sqlite_bind(st, (i+1).to_u32(), params[i])? }
+            sqlite_finish(st)?
+            let changes = 0i64
+            sqlite_check(handle, bsqlite.c_bs_changes(handle, mut changes))?
+            return .Exec { changes }
+        }
+        if kind != .Query || !params.is_empty() { fail sql.Error.Usage }
+        let rows = sql.Rows { columns: ["version", "checksum"], items: [] }
+        loop {
+            let rc = bsqlite.c_bs_step(st)
+            if rc == bsqlite.ABI_DONE { break }
+            if rc != bsqlite.ABI_ROW { fail sqlite_error(st, rc) }
+            let version = 0i64
+            let bytes: [u8; 64] = [0; 64]
+            let n = 0u64
+            sqlite_check(st, bsqlite.c_bs_column_int64(st, 0, mut version))?
+            sqlite_check(st, bsqlite.c_bs_column_text(st, 1, mut bytes, mut n))?
+            if n != 64 { fail sql.Error.MigrationMismatch { version } }
+            let sum = std.text.from_utf8_slice(bytes) catch { _ => fail sql.Error.Decode }
+            rows.items.push(sql.Record { vals: [.Int(version), .Text(move sum)] })
+        }
+        .Rows { rows: move rows }
+    }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Usage }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } {
+        sqlite_check(handle, bsqlite.c_bs_exec(handle, "BEGIN IMMEDIATE"))?
+        1
+    }
+    fn commit(_id: u64) fails { sql.Error } { sqlite_check(handle, bsqlite.c_bs_exec(handle, "COMMIT"))? }
+    fn rollback(_id: u64) fails { sql.Error } { sqlite_check(handle, bsqlite.c_bs_exec(handle, "ROLLBACK"))? }
+}
+
+/// Run explicitly outside any transaction. DDL invalidates cached statements.
+pub fn SqliteQueries.migrate(mut q: SqliteQueries) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    for slot in mut q.statements {
+        if slot != 0 {
+            let st = slot
+            slot = 0
+            sqlite_check(st, bsqlite.c_bs_finalize(st))?
+        }
+    }
+    provide { MigrationDb(q.handle) } { sql.migrate(migrations())? }
+}
+"##

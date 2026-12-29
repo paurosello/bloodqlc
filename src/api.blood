@@ -18,6 +18,8 @@ pub struct Options {
     pub portable: bool = false
     /// Add visit_* callbacks to read-only :many queries.
     pub visitors: bool = false
+    /// Embed numbered forward migrations in migrations.blood.
+    pub migrations: bool = false
     /// Opt in to multi-row VALUES for simple :copyfrom inserts.
     pub copyfrom_rows: u64 = 1
     pub export_queries: bool = false
@@ -32,7 +34,7 @@ priv fn session_enabled(engine: str, o: Options) -> bool {
     engine == "sqlite" && o.sqlite_session
 }
 
-/// A named UTF-8 input. Paths are for diagnostics and source comments only.
+/// A named UTF-8 input. Numbered filenames supply versions when emitting migrations.
 pub struct Source {
     pub path: str
     pub text: str
@@ -60,7 +62,7 @@ priv fn validate_namespace(pkg: str) fails { Diagnostic } {
 pub fn compile(engine: str, schema: Vec<Source>, queries: Vec<Source>, options: Options = Options {}) -> Vec<Output> fails { Diagnostic } {
     validate_engine(engine)?
     validate_namespace(options.package_name)?
-    let parsed = Schema.parse(engine, schema)?
+    let parsed = if options.migrations { Schema.parse(engine, schema)? } else { parse_catalog(engine, schema)? }
     parsed.compile(queries, options)?
 }
 

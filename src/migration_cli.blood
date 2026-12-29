@@ -1,0 +1,185 @@
+namespace bloodqlc
+
+priv struct MigrationArgs {
+    action: str = ""
+    database: str = ""
+    job: u64 = 0
+    name: str = ""
+}
+
+priv fn create_migration(base: str, paths: Vec<str>, name: str) -> str needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    if !migration_name(name) { fail problem("expected a migration name using letters, digits, '_' or '-'") }
+    if paths.len() != 1 || paths[0].contains("*") || paths[0].contains("?") || paths[0].ends_with(".sql") {
+        fail problem("migrate create requires a single schema directory")
+    }
+    let dir = std.path.join(base, paths[0])
+    std.sys.Fs.make_dir_all(dir)?
+    let existing: Vec<str> = []
+    collect_files(dir, "*.sql", false, 0, mut existing)?
+    existing.sort()
+    let last = 0i64
+    let width = 6u64
+    for path in existing {
+        let (version, _) = migration_id(path)?
+        if version <= last { fail problem("$path: migration versions must increase in schema order") }
+        last = version
+        let file = std.path.file_name(path) ?? ""
+        width = 0
+        while std.text.is_ascii_digit(byte_at(file, width)) { width += 1 }
+    }
+    if last == std.i64.MAX { fail problem("no migration versions left") }
+    let number = "${last+1}"
+    while number.len() < width { number = "0$number" }
+    let path = std.path.join(dir, "${number}_$name.sql")
+    if !existing.is_empty() && path.cmp(existing[existing.len()-1]) != .Greater {
+        fail problem("zero-pad existing migration versions before creating $path")
+    }
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, "-- +goose Up\n-- Write the forward SQL here.\n\n-- +goose Down\n-- Write the rollback SQL here.\n")?
+    move path
+}
+
+priv fn rollback_source(plan: MigrationPlan, index: u64) -> Source needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
+    let path = plan.undo[index].path
+    let inline = plan.undo[index].text
+    if path.ends_with(".up.sql") {
+        let sibling = "${path[0..path.len()-7]}.down.sql"
+        if std.sys.Fs.exists(sibling)? {
+            if !inline.trim().is_empty() { fail problem("$path: both inline down SQL and $sibling") }
+            return Source { path: sibling.clone(), text: read(sibling)?.replace("\r\n", "\n") }
+        }
+    }
+    if inline.trim().is_empty() { fail problem("$path: no down migration") }
+    plan.undo[index].clone()
+}
+
+@derive(sql.Row)
+priv struct Applied {
+    pub version: i64
+    pub checksum: str
+}
+
+/// A rollback must never target a different version from the database head.
+/// Require an exact prefix for all CLI operations, including status.
+priv fn verify_history(plan: MigrationPlan, applied: Vec<Applied>) fails { Diagnostic } {
+    for i in 0..applied.len() {
+        let row = applied[i]
+        if row.checksum.starts_with("dirty-") {
+            fail problem("version ${row.version} has an interrupted MySQL migration (${row.checksum}). Inspect the schema and reconcile schema_migrations before retrying")
+        }
+        if i >= plan.steps.len() || row.version != plan.steps[i].version {
+            fail problem("database version ${row.version} does not match local migration order")
+        }
+        if row.checksum != sql.Migration.checksum(plan.steps[i].up) {
+            fail problem("${plan.undo[i].path}: checksum mismatch for applied version ${row.version}")
+        }
+    }
+}
+
+priv fn migration_status(plan: MigrationPlan, count: u64) -> str {
+    let out = ""
+    for i in 0..plan.steps.len() {
+        let state = if i < count { "applied" } else { "pending" }
+        out.push("$state\t${plan.steps[i].version}\t${plan.steps[i].name}\n")
+    }
+    move out
+}
+
+priv const HISTORY_QUERY: str = "SELECT version, checksum FROM schema_migrations ORDER BY version ASC"
+
+/// Use a reader for inspection. Opening a writer can create a database or
+/// change its journal mode even when no migration is pending.
+priv fn sqlite_history(path: str) -> Vec<Applied> needs { std.sys.Fs } fails { bsqlite.Error, Diagnostic } {
+    let db = bsqlite.Database.open(path)?
+    defer bsqlite.Database.close(move db)
+    if db.query("SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'")?.is_empty() { return [] }
+    let rows = db.query(HISTORY_QUERY)?
+    let history: Vec<Applied> = []
+    for row in rows.rows {
+        let .Int(version) = row.vals[0] else { fail problem("invalid migration version") }
+        let .Text(bytes) = row.vals[1] else { fail problem("invalid migration checksum") }
+        let checksum = std.text.from_utf8(bytes) ?? ""
+        history.push(Applied { version, checksum: move checksum })
+    }
+    move history
+}
+
+priv fn run_native(plan: MigrationPlan, action: str, engine: str, count: u64) -> str
+    needs { sql.Db, std.sys.Fs } fails { Diagnostic, std.sys.IoError, sql.Error } {
+    if action == "up" {
+        let n = sql.migrate(plan.steps)?
+        return "applied $n migration(s)\n"
+    }
+    if count == 0 { fail problem("no applied migration to roll back") }
+    let step = plan.steps[count-1]
+    let source = rollback_source(plan, count-1)?
+    let undo = migration_statements(source.path, source.text, engine)?
+    sql.tx_write({ mut tx =>
+        provide { sql.InTx(tx.id()) } {
+            let removed = sql.exec("DELETE FROM schema_migrations WHERE version = ? AND checksum = ? AND version = (SELECT MAX(version) FROM schema_migrations)", [
+                sql.int(step.version), sql.text(sql.Migration.checksum(step.up)),
+            ])?
+            if removed != 1 { fail sql.Error.Transaction }
+            for stmt in undo { let _ = sql.exec(stmt.sql, [])? }
+        }
+    })?
+    "rolled back ${step.version} ${step.name}\n"
+}
+
+priv fn run_sqlite(plan: MigrationPlan, action: str, path: str) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { Diagnostic, std.sys.IoError, sql.Error } {
+    if path == ":memory:" { fail problem("migrate requires a persistent SQLite path") }
+    let history: Vec<Applied> = if std.sys.Fs.exists(path)? {
+        sqlite_history(path) catch {
+            Diagnostic { message } => fail problem(message)
+            e => fail problem("$path: cannot read SQLite migration history: $e")
+        }
+    } else { [] }
+    verify_history(plan, history)?
+    if action == "status" { return migration_status(plan, history.len()) }
+    if action == "down" && history.is_empty() { fail problem("no applied migration to roll back") }
+    provide { sql.sqlite.Open(path, .{}) } {
+        run_native(plan, action, "sqlite", history.len())?
+    }
+}
+
+priv fn run_postgres(plan: MigrationPlan, action: str, url: str) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Diagnostic, std.sys.IoError, sql.Error } {
+    let pool = sql.pg.Pool.open_url(url)?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
+        let exists = sql.scalar<bool>("SELECT to_regclass('schema_migrations') IS NOT NULL", [])?
+        let history: Vec<Applied> = if exists { sql.query_as<Applied>(HISTORY_QUERY, [])? } else { [] }
+        verify_history(plan, history)?
+        if action == "status" { return migration_status(plan, history.len()) }
+        run_native(plan, action, "postgresql", history.len())?
+    }
+}
+
+priv fn migrate_cli(path: str, args: MigrationArgs) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+    fails { Diagnostic, std.sys.IoError } {
+    let jobs = config(read(path)?)?
+    if args.job == 0 && jobs.len() != 1 { fail problem("select a SQL entry with --job NUMBER (starting at 1)") }
+    if args.job > jobs.len() { fail problem("no SQL entry ${args.job}") }
+    let job = jobs[if args.job == 0 { 0u64 } else { args.job-1 }]
+    let base = parent_dir(path)
+    if args.action == "create" {
+        if !args.database.is_empty() { fail problem("migrate create does not take --database") }
+        return "created ${create_migration(base, job.schema, args.name)?}\n"
+    }
+    let db = if args.database.is_empty() { std.sys.Env.var("BLOODQLC_DATABASE") ?? "" } else { args.database.clone() }
+    if db.is_empty() { fail problem("migrate ${args.action} requires --database or BLOODQLC_DATABASE") }
+    let plan = migration_plan(sources(base, job.schema)?, job.engine)?
+    if job.engine == "mysql" { return run_mysql(plan, args.action, db)? }
+    try {
+        if job.engine == "sqlite" { run_sqlite(plan, args.action, db)? }
+        else { run_postgres(plan, args.action, db)? }
+    } catch {
+        Diagnostic { message } => fail problem(message)
+        std.sys.IoError { kind, path: file } => fail std.sys.IoError { kind, path: file.clone() }
+        e => fail problem("${job.engine} migration failed: $e")
+    }
+}

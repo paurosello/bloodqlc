@@ -2,7 +2,7 @@
 
 [![bloodqlc — Write SQL. Get typed Blood.](site/banner.jpg)](https://paurosello.github.io/bloodqlc/bloodqlc.mp4)
 
-[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Crypt](#crypt-with-bloodqlc)
+[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Migrations](#migrations) · [Benchmarks](#benchmarks) · [Crypt](#crypt-with-bloodqlc)
 
 **Write SQL. Get typed Blood.**
 
@@ -152,7 +152,11 @@ The callback owns each row. Returning `false` stops iteration and includes that 
 | --- | --- |
 | `init [--v1\|--v2]` | Create a starter configuration. Existing files are preserved. |
 | `compile` | Check SQL, names, projections and parameter types without writing output. |
-| `generate` | Write `models.blood` and `queries.blood` for each configured package. |
+| `generate` | Write `models.blood`, `queries.blood` and optionally `migrations.blood`. |
+| `migrate create NAME` | Create the next numbered SQL file with up and down sections. |
+| `migrate status` | Verify migration history and list applied and pending versions. |
+| `migrate up` | Apply all pending versions in order. |
+| `migrate down` | Roll back only the most recently applied version. |
 | `diff` | Print differences without writing files. Exit 0 for a match, 1 for differences or errors. |
 | `vet` | Compile and evaluate the selected local lint rules. |
 | `version`, `help` | Print the CLI version or usage. |
@@ -164,6 +168,70 @@ Schema and query inputs accept a file, directory, list or filename glob (`*`, `?
 Generation computes all outputs first, checks path collisions and refuses to replace files without the generated header. Changed files are replaced atomically one at a time. No files are deleted.
 
 Use `bloodqlc --stats generate` to see one JSON object on stderr. The flag also works with `compile`, `vet` and `diff`. `build_ns` includes reading the config and inputs, analysis and any code generation. `publish_ns` covers comparing files, printing differences or writing changes. `heap_allocs` and `heap_bytes` count cumulative Blood heap requests across both phases. `output_bytes` counts generated source bytes, including unchanged files.
+
+## Migrations
+
+Point `schema` at a directory of numbered SQL files. The CLI reads the files directly. Set `emit_migrations: true` to also ship the forward SQL in your application. Only an explicit migration call applies SQL to your database. Opening a session, compiling queries and generating code never run migrations against it.
+
+```yaml
+version: "2"
+sql:
+  - engine: sqlite
+    schema: migrations
+    queries: query.sql
+    gen:
+      blood:
+        out: db
+        package: library.db
+        emit_migrations: true
+```
+
+Run `bloodqlc migrate create create_books` to create `migrations/000001_create_books.sql`. Fill in both sections before running it.
+
+```sql
+-- +goose Up
+CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT NOT NULL);
+
+-- +goose Down
+DROP TABLE books;
+```
+
+```sh
+bloodqlc migrate status --database library.db
+bloodqlc migrate up --database library.db
+bloodqlc migrate status --database library.db
+```
+
+To undo the latest version, review its down SQL first. In this example `bloodqlc migrate down --database library.db` drops the books table **and its data**. A missing or empty down section stops the rollback. You can also pair `000001_create_books.up.sql` with a sibling `000001_create_books.down.sql`. See the [mixed-format fixture](tests/sqlite/migrations).
+
+### Choosing the target
+
+Pass `--database` after `migrate` or set `BLOODQLC_DATABASE`. Prefer the environment variable for URLs containing credentials. When a config has multiple entries, select one explicitly, e.g. `bloodqlc migrate up --job 2 --database library.db`. Jobs are numbered from 1. The CLI reads only the selected entry's schema files and does not require the query files to exist.
+
+| Engine | Target | Execution |
+| --- | --- | --- |
+| SQLite | File path relative to the working directory | Blood SQLite. Status leaves missing files untouched. |
+| PostgreSQL | PostgreSQL connection URL | Blood's `sql.pg` adapter |
+| MySQL | Database name using letters, digits, underscores or hyphens | The `mysql` client on `PATH`. Configure host, user and authentication through its normal client settings. |
+
+### Embedding migrations
+
+After `bloodqlc generate`, the default SQLite session runs the embedded SQL on its own connection, including for `:memory:`. Call it outside a transaction, before using queries. It clears cached statements and returns the number of versions applied. A second call returns zero.
+
+```blood
+let q = db.SqliteQueries.open("library.db")?
+defer { assert db.SqliteQueries.close(move q) }
+let applied = q.migrate()?
+```
+
+With a SQLite or PostgreSQL `sql.Db` layer in scope, use `let applied = sql.migrate(db.migrations())?`. Both APIs share the CLI's forward checksums and `schema_migrations` table. The Crypt session emits the migration list only. Use the CLI for MySQL execution and for rollbacks on all engines. If you disable embedding later, remove the old generated `migrations.blood` file from the output directory.
+
+### Ordering and recovery
+
+- Use positive, unique `i64` versions in increasing schema order. Zero-pad numbers so lexical order agrees with numeric order. A name after `_` or `-` can contain ASCII letters, digits, underscores and hyphens. Creation requires one schema directory. Ordinary unnumbered schemas still work for compilation with embedding disabled.
+- Use trusted SQL files. The runner owns transaction boundaries. Omit explicit transaction statements and client commands such as `DELIMITER`. Put direction markers on lines of their own. The checksum covers the forward SQL, including data changes and comments, with CRLF normalized to LF and direction markers removed. Applied files must stay in place. Add a new version to change the schema.
+- Run one migrator at a time. The CLI checks that database history matches the beginning of the local sequence before applying or undoing a migration. SQLite and PostgreSQL commit each version and its history change in one transaction. Earlier successful versions remain applied if a later one fails.
+- **MySQL DDL can commit partway through a script.** The CLI records `dirty-up-<checksum>` or `dirty-down-<checksum>` before execution. An interruption blocks further runs. Inspect the database and restore a backup or reconcile the affected version manually. Keep the plain checksum only if that version is fully applied. Remove its history row only if all its effects have been undone.
 
 ## SQL and type mapping
 
@@ -206,6 +274,7 @@ All settings below belong under `gen.blood`.
 | `omit_unused_structs` | `false` | Keep only table models returned or embedded by a query |
 | `emit_exported_queries` | `false` | Expose SQL constants, including the unexpanded template for slice queries |
 | `emit_prepared_queries` | `true` | Assign nonzero statement IDs for adapter caching of fixed SQL shapes |
+| `emit_migrations` | `false` | Embed numbered forward migrations. The library option is `migrations`. |
 | `emit_visitors` | `false` | Add row callbacks for read-only `:many` queries. The library option is `visitors`. |
 | `copyfrom_rows` | `1` | Maximum rows per eligible `:copyfrom` insert, from 1 to 1024 |
 | `emit_sqlite_session` | `true` for SQLite | Generate `SqliteQueries` on a dedicated connection |
@@ -265,7 +334,7 @@ blood run -- generate -f tests/sqlite/sqlc.yaml
 
 SQLite compilation applies schema DDL to an isolated in-memory `bsqlite` catalog and prepares the rewritten queries without stepping them. The SQLite example supports both `SqliteQueries` and `sql.sqlite.Memory`. The [dialect tests](examples/dialects/queries_tests.blood) use `sql.Recorder` to check SQL, parameter ordering, conversions and batch behavior for PostgreSQL and MySQL. Those two engines use static analysis. A compatible database layer is needed for live execution.
 
-With Docker available, run `sh tests/docker/run.sh` for [live PostgreSQL and MySQL checks](tests/docker/README.md) using disposable local databases.
+With Docker available, run `sh tests/docker/run.sh` for [live PostgreSQL and MySQL checks](tests/docker/README.md) using disposable local databases. Run `sh tests/migrations/run.sh` to exercise creation, status, execution, rollback and recovery on all three engines.
 
 This is a local port with a supported SQL subset. The analyzer covers common DDL, migrations, CRUD, joins, aggregates, views, nonrecursive CTEs, derived tables, correlated subqueries and compound queries. It does not implement every vendor grammar, extension or type coercion. SQLite statements must also be supported by the pinned Blood SQLite engine.
 

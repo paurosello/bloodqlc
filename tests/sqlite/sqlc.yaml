@@ -10,3 +10,12 @@ sql:
         copyfrom_rows: 4
         package: session_tests.db
         out: db
+  - engine: sqlite
+    schema: migrations
+    queries: migration_queries.sql
+    gen:
+      blood:
+        emit_migrations: true
+        emit_portable: true
+        package: session_tests.notes
+        out: db/notes
