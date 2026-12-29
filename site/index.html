@@ -5,13 +5,14 @@
   <title>bloodqlc — Typed SQL for Blood</title>
   <meta
     name="description"
-    content="Generate typed Blood models and functions from SQL. Run locally with SQLite, PostgreSQL or MySQL."
+    content="Your coding agent writes SQL. bloodqlc checks it against your schema at compile time and generates typed Blood functions for SQLite, PostgreSQL or MySQL."
   />
   <link rel="stylesheet" href="style.css" />
   <link rel="icon" href="mark.svg" />
   <header>
     <strong><img width="30" height="30" src="mark.svg" alt="" />bloodqlc</strong>
     <nav>
+      <a href="#why">Why</a>
       <a href="#benchmarks">Benchmarks</a>
       <a href="https://github.com/paurosello/bloodqlc#readme">Docs ↗</a>
       <a href="https://github.com/paurosello/bloodqlc">GitHub ↗</a>
@@ -23,12 +24,64 @@
       <div>
         <h1>Blood<span>qlc</span></h1>
         <p>
-          Write SQL. Get <mark>typed Blood</mark>.<br />Generate models and functions from your
-          schema and named queries. Runs locally.
+          Your agent writes SQL. You get <mark>typed Blood</mark>.<br />Catch query errors at
+          compile time, even when your schema changes.
         </p>
         <div class="actions">
           <a class="start" href="#start">Get started ↓</a>
           <a id="watch" href="bloodqlc.mp4">▶ Watch film <small>00:16</small></a>
+        </div>
+      </div>
+    </section>
+    <section id="why" aria-labelledby="why-title">
+      <h2 id="why-title">Why bloodqlc?</h2>
+      <div>
+        <h3>ORMs were built for humans.</h3>
+        <p>
+          ORMs let people work with objects without writing SQL. A coding agent can write
+          and tune SQL directly, including queries an ORM can’t express.
+        </p>
+        <h3>Agents need fast feedback.</h3>
+        <p>
+          One join can replace a query per author. If the agent gets a column name wrong,
+          <code>bloodqlc compile</code> flags it. The agent can fix the query and check
+          again without starting the app or a database server.
+        </p>
+        <h3>Schemas change.</h3>
+        <p>
+          A migration can break a query that worked yesterday. Recompile against the new
+          schema to catch references to renamed or dropped columns before you deploy.
+        </p>
+      </div>
+      <div class="diagnostic">
+        <div id="issues" class="filters" role="group" aria-label="Compiler example" hidden>
+          <button aria-pressed="true" data-column="writer_id" data-fix="author_id">Agent mistake</button>
+          <button aria-pressed="false" data-column="author_id" data-fix="author_ref">Schema change</button>
+        </div>
+        <p>“How many books has each author written? Include authors with no books.”</p>
+        <pre id="migration" hidden><b>ALTER TABLE</b> books
+<b>RENAME COLUMN</b> author_id <b>TO</b> author_ref;</pre>
+        <div class="query-heading">
+          <small>query.sql</small>
+          <button id="fix" aria-controls="join-example" hidden>Show agent’s fix →</button>
+        </div>
+        <div id="join-example" aria-live="polite" aria-atomic="true">
+          <pre><i>-- name: BookCounts :many</i>
+<b>SELECT</b> a.name, <b>count</b>(b.id) <b>AS</b> books
+<b>FROM</b> authors a
+<b>LEFT JOIN</b> books b
+  <b>ON</b> <u class="before">b.writer_id</u><ins class="after">b.author_id</ins> = a.id
+<b>GROUP BY</b> a.id, a.name;</pre>
+          <div class="outcome before">
+            <small>$ bloodqlc compile</small>
+            <pre>bloodqlc: ./query.sql:2: BookCounts:
+<b>unknown column '<span>b.writer_id</span>'</b></pre>
+          </div>
+          <div class="outcome after">
+            <small>main.blood after bloodqlc generate</small>
+            <pre><b>let</b> rows = queries.book_counts()?
+<i>// rows: Vec&lt;BookCountsRow&gt;</i></pre>
+          </div>
         </div>
       </div>
     </section>
@@ -39,6 +92,7 @@
         <button aria-pressed="false">ListAuthors</button>
         <button aria-pressed="false">DeleteAuthor</button>
       </div>
+      <p>Run <code>bloodqlc generate</code> to turn your schema and named queries into typed Blood models and functions.</p>
       <div class="pair" aria-live="polite">
         <div>
           <small>query.sql</small>
@@ -346,6 +400,7 @@ git clone https://github.com/paurosello/bloodqlc.git
 cd bloodqlc
 blood pkg fetch
 blood build -o ./bloodqlc
+./bloodqlc compile -f examples/authors/sqlc.yaml
 ./bloodqlc generate -f examples/authors/sqlc.yaml
 (cd examples/authors && blood run)</pre>
       </div>

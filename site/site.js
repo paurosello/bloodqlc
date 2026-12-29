@@ -1,3 +1,29 @@
+const fixButton = document.querySelector('#fix')
+const join = document.querySelector('#join-example')
+const issues = document.querySelector('#issues')
+const issueButtons = issues.querySelectorAll('button')
+const request = document.querySelector('.diagnostic p')
+const migration = document.querySelector('#migration')
+function showFix(fixed) {
+  join.classList.toggle('fixed', fixed)
+  fixButton.textContent = fixed ? 'Show error ←' : 'Show agent’s fix →'
+}
+fixButton.onclick = () => showFix(!join.classList.contains('fixed'))
+issueButtons.forEach((button) => {
+  button.onclick = () => {
+    issueButtons.forEach((item) => item.setAttribute('aria-pressed', item === button))
+    migration.hidden = button === issueButtons[0]
+    request.hidden = !migration.hidden
+    const { column, fix } = button.dataset
+    join.querySelector('u').textContent = 'b.' + column
+    join.querySelector('.outcome span').textContent = 'b.' + column
+    join.querySelector('ins').textContent = 'b.' + fix
+    showFix(false)
+  }
+})
+issues.hidden = false
+fixButton.hidden = false
+
 const examples = [
   ['GetAuthor :one', 'WHERE id = ?;', 'let author = queries.get_author(1)?', 'author: Author'],
   [
