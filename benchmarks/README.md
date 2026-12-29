@@ -2,7 +2,7 @@
 
 [AnomalyCo migrations](anomalyco/) · [Warm results and raw samples](session/) · [First execution and reuse](first/) · [Portable controls](portable/) · [Earlier baseline](results/) · [Upstream research](research.md)
 
-The [compiler comparison](compiler/README.md) covers 14 projects and three commands. The [generated query comparison](engines/README.md) includes SQLite sessions, isolated client costs and live PostgreSQL and MySQL. The [SQLite suite results](engines/sessions.csv) include first execution, reuse, and the original handwritten controls.
+The [compiler comparison](compiler/README.md) covers 14 projects and three commands. The [generated query comparison](engines/README.md) includes SQLite sessions, isolated client costs and live PostgreSQL and MySQL. The [SQLite suite results](engines/sessions.csv) include first execution, reuse, and the original handwritten controls. [Crypt with BloodQLC](anomalyco/README.md#crypt-with-bloodqlc) compares 12 mail-store workloads using the same system SQLite engine.
 
 ## Reproduce all engines
 
@@ -38,7 +38,7 @@ Use the switches independently. `--live` starts temporary databases on random lo
 
 ## Verify the published numbers offline
 
-The [raw samples](samples.zip) contain CSV data only. Recompute the three reports with Python and compare them byte for byte, without a compiler or database.
+The [raw samples](samples.zip) contain CSV data only. Recompute all four reports with Python and compare them byte for byte, without a compiler or database.
 
 ```sh
 sh benchmarks/verify.sh

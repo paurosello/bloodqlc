@@ -177,5 +177,6 @@ if [ "$sessions" = yes ]; then
     fi
     python3 "$suite/sessions.py" "$@"
     python3 benchmarks/summarize.py "$out/sessions/processes.csv" > "$out/sessions.csv"
-    printf 'SQLite comparison saved to %s/sessions.csv\n' "$out"
+    python3 benchmarks/crypt_results.py "$out/sessions/processes.csv" > "$out/crypt.csv"
+    printf 'SQLite and Crypt comparisons saved to %s/sessions.csv and %s/crypt.csv\n' "$out" "$out"
 fi

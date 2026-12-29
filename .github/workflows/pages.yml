@@ -7,6 +7,8 @@ on:
       - 'site/**'
       - 'benchmarks/compiler/results.csv'
       - 'benchmarks/engines/*.csv'
+      - 'benchmarks/anomalyco/crypt.csv'
+      - 'benchmarks/anomalyco/README.md'
       - 'benchmarks/*.py'
       - 'benchmarks/verify.sh'
       - 'benchmarks/samples.zip'

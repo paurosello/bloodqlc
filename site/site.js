@@ -43,7 +43,7 @@ document.querySelector('#copy').onclick = async function () {
   }
   setTimeout(() => (this.textContent = 'Copy'), 2000)
 }
-const filters = document.querySelector('.filters')
+const filters = document.querySelector('#benchmarks .filters')
 const engines = filters.querySelectorAll('button')
 const measurements = document.querySelectorAll('#benchmarks tbody tr')
 engines.forEach((button, index) => {
@@ -55,3 +55,29 @@ engines.forEach((button, index) => {
   }
 })
 filters.hidden = false
+
+const storage = document.querySelector('#crypt .filters')
+const more = document.querySelector('#crypt-more')
+const mailRows = document.querySelectorAll('#crypt-results tbody tr')
+function updateCrypt() {
+  const active = storage.querySelector('[aria-pressed="true"]').dataset.storage
+  const expanded = more.getAttribute('aria-expanded') === 'true'
+  mailRows.forEach((row) => {
+    row.hidden = row.dataset.storage !== active || (!expanded && row.hasAttribute('data-extra'))
+  })
+  more.textContent = expanded ? 'Show four highlights ↑' : 'Show all 12 workloads ↓'
+}
+const modes = storage.querySelectorAll('button')
+modes.forEach((button) => {
+  button.onclick = () => {
+    modes.forEach((item) => item.setAttribute('aria-pressed', item === button))
+    updateCrypt()
+  }
+})
+more.onclick = () => {
+  more.setAttribute('aria-expanded', more.getAttribute('aria-expanded') !== 'true')
+  updateCrypt()
+}
+updateCrypt()
+storage.hidden = false
+more.hidden = false

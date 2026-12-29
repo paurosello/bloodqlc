@@ -1,8 +1,67 @@
 # Migrating AnomalyCo queries to BloodQLC
 
-[File-backed results and CSVs](file/) · [In-memory results and CSVs](memory/) · [Crypt SQL](crypt.sql) · [TodoBackend SQL](todo.sql)
+[Current Crypt results](#crypt-with-bloodqlc) · [Crypt SQL](crypt.sql) · [Raw samples](../samples.zip) · [Archived file runs](file/) · [Archived memory runs](memory/) · [TodoBackend SQL](todo.sql)
 
-**Current configuration.** The [before and after comparison](../performance/README.md) measures the generated Crypt session on system SQLite via `crypt_sqlite: true`. TodoBackend stays on Blood SQLite. The [sync probe](probe/README.md) measures commit costs separately. The reproduction commands below use the current configuration. The archived runs used the original runner with Blood SQLite filesystem and clock capabilities. Both benchmark jobs explicitly enable the portable control.
+## Crypt with BloodQLC
+
+We ran [Crypt's original helpers](https://github.com/anomalyco/crypt/tree/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/post) and both BloodQLC paths in the [same release executable](runner/src/crypt.blood). All three use Crypt's own system SQLite wrapper and identical synthetic fixtures on separate connections. Crypt prepares and finalizes each statement per call. The [generated session](sqlc.yaml) uses `crypt_sqlite: true` to reuse prepared statements. The portable API runs through a [benchmark adapter](runner/src/crypt_adapter.blood) with a statement cache.
+
+The [fixture](runner/src/crypt_fixture.blood) has eight accounts, 128 mailboxes and 1,024 messages. The mail read combines revision, account address, thread existence and message ID queries. Editing a label includes the commit. Creating labels allocates a number, inserts a mailbox and updates the revision for each label. The table divides the full transaction by 32. The measurements exclude application startup, the UI and mail sync.
+
+<!-- crypt:start -->
+
+### On disk
+
+| Operation | Crypt µs | Session µs | Session speedup | Session wins | Portable µs | Portable speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read mail with four queries | 15.57 | 8.92 | 1.75× | 8/8 | 9.50 | 1.64× |
+| List ordered mailboxes | 14.43 | 11.42 | 1.26× | 8/8 | 12.28 | 1.18× |
+| Rename a label and commit | 68.94 | 61.63 | 1.12× | 7/8 | 62.04 | 1.11× |
+| Create 32 labels, per label | 13.79 | 5.46 | 2.53× | 8/8 | 6.11 | 2.26× |
+| Read the revision | 3.20 | 1.89 | 1.69× | 8/8 | 2.01 | 1.59× |
+| Check for an account | 3.05 | 1.97 | 1.55× | 8/8 | 2.09 | 1.46× |
+| Look up an account address | 3.42 | 2.04 | 1.68× | 8/8 | 2.20 | 1.55× |
+| Check for a live thread | 4.21 | 2.43 | 1.73× | 8/8 | 2.60 | 1.62× |
+| Look up a message ID | 4.17 | 2.45 | 1.70× | 8/8 | 2.64 | 1.58× |
+| Read a custom label name | 4.48 | 2.44 | 1.83× | 8/8 | 2.63 | 1.70× |
+| Increment and read the revision | 51.78 | 46.55 | 1.11× | 8/8 | 45.78 | 1.13× |
+| Allocate the next label number | 53.76 | 47.94 | 1.12× | 8/8 | 48.35 | 1.11× |
+
+### In memory
+
+| Operation | Crypt µs | Session µs | Session speedup | Session wins | Portable µs | Portable speedup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Read mail with four queries | 7.21 | 2.12 | 3.40× | 48/48 | 2.69 | 2.68× |
+| List ordered mailboxes | 11.66 | 9.20 | 1.27× | 48/48 | 10.10 | 1.15× |
+| Rename a label and commit | 9.96 | 4.27 | 2.33× | 48/48 | 4.79 | 2.08× |
+| Create 32 labels, per label | 10.22 | 2.93 | 3.49× | 48/48 | 3.44 | 2.97× |
+| Read the revision | 1.35 | 0.37 | 3.63× | 48/48 | 0.48 | 2.81× |
+| Check for an account | 1.22 | 0.42 | 2.94× | 48/48 | 0.53 | 2.28× |
+| Look up an account address | 1.50 | 0.48 | 3.12× | 48/48 | 0.60 | 2.48× |
+| Check for a live thread | 1.99 | 0.60 | 3.31× | 48/48 | 0.76 | 2.62× |
+| Look up a message ID | 1.97 | 0.61 | 3.24× | 48/48 | 0.77 | 2.57× |
+| Read a custom label name | 2.21 | 0.56 | 3.97× | 48/48 | 0.72 | 3.06× |
+| Increment and read the revision | 3.48 | 1.18 | 2.94× | 48/48 | 1.39 | 2.49× |
+| Allocate the next label number | 4.31 | 1.29 | 3.34× | 48/48 | 1.52 | 2.83× |
+
+<!-- crypt:end -->
+
+### Reading the results
+
+Times are median microseconds per operation. Each process warms up, then rotates through all six execution orders and checks that every route returns matching checksums. We take each route's median across six rounds, then its median across processes. Speedup divides Crypt's median by the corresponding generated median. Wins count processes where the generated session ran faster. Disk tests use WAL and FULL synchronization. The [sync probe](probe/README.md) examines commit costs separately.
+
+The [CSV](crypt.csv) includes both generated paths and their win counts. The [analysis](../crypt_results.py) selects the current build's `after_ns` column for **all three routes**, including original Crypt. The separate [compiler revision comparison](../engines/sessions.csv) keeps the route fixed and compares generated versions.
+
+### Reproduce this comparison
+
+Run these commands from the repository root. The [full instructions](../README.md#reproduce-all-engines) cover dependencies and image versions. Docker is optional for the Crypt study.
+
+```sh
+sh benchmarks/verify.sh
+sh benchmarks/reproduce.sh --sessions --full
+```
+
+The first command checks the published data offline. The second runs fresh trials and writes `crypt.csv` alongside the raw session samples. Omit `--full` for two runs per storage mode. For the [interactive chart](https://paurosello.github.io/bloodqlc/#crypt), switch between disk and memory and expand the full list of workloads.
 
 ## Archived comparison with Blood SQLite sessions
 

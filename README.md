@@ -2,7 +2,7 @@
 
 [![bloodqlc — Write SQL. Get typed Blood.](site/banner.jpg)](https://paurosello.github.io/bloodqlc/bloodqlc.mp4)
 
-[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Benchmarks](#benchmarks)
+[Website](https://paurosello.github.io/bloodqlc/) · [Watch the 16-second film](https://paurosello.github.io/bloodqlc/bloodqlc.mp4) · [Quickstart](#run-the-sqlite-example) · [Commands](#commands) · [Benchmarks](#benchmarks) · [Crypt](#crypt-with-bloodqlc)
 
 **Write SQL. Get typed Blood.**
 
@@ -298,6 +298,27 @@ Live PostgreSQL and MySQL timings include local container and network costs. The
 Run `sh benchmarks/reproduce.sh` from a full clone with Git, Blood 0.0.24 and Python 3.9+. See [reproduction instructions](benchmarks/README.md#reproduce-all-engines) for the full suite, live databases and offline analysis of the [raw samples](benchmarks/samples.zip).
 
 The [compiler benchmarks](benchmarks/compiler/README.md) compare `compile`, `generate` and `diff` on 14 projects. The [generated query benchmarks](benchmarks/engines/README.md) cover direct SQLite sessions, PostgreSQL and MySQL client costs, and live database calls. Both reports include reproduction commands and full result tables.
+
+## Crypt with BloodQLC
+
+We ran [Crypt’s original mail-store helpers](https://github.com/anomalyco/crypt/tree/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/post) alongside generated BloodQLC sessions. Both use Crypt’s system SQLite wrapper. The session reuses prepared statements. The fixture contains 1,024 synthetic messages across eight accounts.
+
+<!-- crypt:start -->
+
+| Operation | On disk, µs | Speedup | In memory, µs | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Read mail with four queries | 15.57 → 8.92 | 1.75× | 7.21 → 2.12 | 3.40× |
+| List ordered mailboxes | 14.43 → 11.42 | 1.26× | 11.66 → 9.20 | 1.27× |
+| Rename a label and commit | 68.94 → 61.63 | 1.12× | 9.96 → 4.27 | 2.33× |
+| Create 32 labels, per label | 13.79 → 5.46 | 2.53× | 10.22 → 2.93 | 3.49× |
+
+<!-- crypt:end -->
+
+Times are median microseconds per operation, from Crypt to BloodQLC. The batch row reports time **per label** in a 32-label transaction. Each process runs six timed rounds after warmup. These measurements cover database work and result conversion, excluding application startup, UI and mail sync.
+
+See [all 12 workloads and the portable API comparison](benchmarks/anomalyco/README.md#crypt-with-bloodqlc), [interactive results](https://paurosello.github.io/bloodqlc/#crypt) and [raw samples](benchmarks/samples.zip). Run `sh benchmarks/reproduce.sh --sessions` for a short check or add `--full` for the published counts.
+
+## Earlier studies
 
 The [earlier SQLite results](benchmarks/performance/README.md) include the [AnomalyCo migration benchmark](benchmarks/anomalyco/README.md), which keeps Crypt on system SQLite and TodoBackend on Blood SQLite. A [macOS sync probe](benchmarks/anomalyco/probe/README.md) isolates time spent committing the write-ahead log.
 
