@@ -1,0 +1,66 @@
+namespace session_tests
+
+@derive(Copy)
+priv struct Stop { id: i64 }
+
+test "SQLite visitors stop across chunk boundaries, propagate callback errors and reset" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let empty = q.visit_counters { move item => item.id != 0 }?
+        assert empty == 0
+        q.exec_script("BEGIN IMMEDIATE")?
+        for i in 1..=310u64 {
+            let _ = q.add_counter(i.to_i64() * 2)?
+        }
+        let acc = 0i64
+        let n = q.visit_counters { move item =>
+            acc += item.score
+            item.id < 129
+        }?
+        assert n == 129 && acc == 129 * 130
+        let page = db.BoundPageParams { start_id: 3, page_size: 257 }
+        let count = q.visit_bound_page(page) { move item => item.id < 300 }?
+        assert count == 257
+        let stop = q.visit_counters { move item =>
+            if item.id == 7 { fail Stop { id: item.id } }
+            true
+        } catch {
+            Stop { id } => id.to_u64()
+            _ => ?
+        }
+        assert stop == 7
+        assert q.counters()?.len() == 310
+        q.exec_script("ROLLBACK")?
+        assert q.counters()?.is_empty()
+    }
+}
+
+test "SQLite visitors share dynamic statements and transfer owned oversized rows" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let big = std.text.repeat("東京", 2000)
+        assert q.insert_messages([big.clone(), "next", "last"])? == 3
+        let saved: Vec<db.Message> = []
+        let args = db.FilterMessagesParams { ids: [1, 2], names: [], start_id: 1 }
+        let seen = q.visit_filter_messages(args) { move m =>
+            saved.push(move m)
+            false
+        }?
+        assert seen == 1
+        assert q.filter_messages(args)?.len() == 2
+        args.ids = []
+        args.names = ["last"]
+        assert q.filter_messages(args)?[0].id == 3
+        let n = q.visit_filter_messages(args) { move m =>
+            saved.push(move m)
+            true
+        }?
+        assert n == 1 && saved[1].id == 3
+        q.exec_script("DELETE FROM messages")?
+        assert saved[0].body == big && saved[1].body == "last"
+    }
+}

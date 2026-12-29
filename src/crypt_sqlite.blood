@@ -51,7 +51,7 @@ priv fn crypt_prepare(mut q: SqliteQueries, slot: u64, query: str) -> u64 needs 
 "##
 
 priv fn emit_crypt_session(mut out: str, session: SessionEmitter, symbols: Set<str>) fails { Diagnostic } {
-    for name in ["SqliteQueries", "crypt_prepare", "crypt_error"] {
+    for name in ["SqliteQueries", "SQLITE_SLOTS", "crypt_prepare", "crypt_error"] {
         if symbols.contains(name) { fail problem("reserved Crypt SQLite name '$name'") }
     }
     out.push("\npriv const SQLITE_SLOTS: u64 = ${session.slots}\n")
@@ -66,14 +66,15 @@ priv fn crypt_type(typ: str) -> str fails { Diagnostic } {
     }
 }
 
-priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, ret: str, signature: Vec<str>, args: Vec<str>, constant: str) fails { Diagnostic } {
+priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, q: Query, result: str, ret: str, signature: Vec<str>, args: Vec<str>, constant: str, visit: bool = false) fails { Diagnostic } {
     let name = safe_var(q.name)
     if among(name, ["open", "close", "exec_script"]) { fail problem("reserved SQLite method '$name'") }
     if q.command != ":exec" && (q.writes || !among(q.command, [":one", ":many"])) {
         fail problem("crypt_sqlite supports :exec and read-only :one and :many queries")
     }
     let sig = if signature.is_empty() { "" } else { ", ${std.text.join(signature, ", ")}" }
-    let code = "\npub fn SqliteQueries.$name(mut _q: SqliteQueries$sig)$ret needs { sqlite.SqliteSys } fails { sql.Error } {\n"
+    let code = if visit { visitor_header(name, signature, result, "sqlite.SqliteSys") }
+        else { "\npub fn SqliteQueries.$name(mut _q: SqliteQueries$sig)$ret needs { sqlite.SqliteSys } fails { sql.Error } {\n" }
     code.push("    let _i = crypt_prepare(mut _q, ${session.slots}, $constant)?\n")
     let st = "_q.statements[_i]"
     code.push("    errdefer { let _ = try $st.reset() }\n")
@@ -90,7 +91,9 @@ priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, 
     } else {
         let many = q.command == ":many"
         if many {
-            code.push("    let _out: Vec<$result> = Vec.with_capacity(16)\n    while ($st.step()$check) {\n")
+            if visit { code.push("    let _out = 0u64\n") }
+            else { code.push("    let _out: Vec<$result> = Vec.with_capacity(16)\n") }
+            code.push("    while ($st.step()$check) {\n")
         } else {
             code.push("    if !($st.step()$check) { fail sql.Error.NotFound }\n")
         }
@@ -105,7 +108,8 @@ priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, 
             cells.push("$prefix$st.$kind($j)$check")
         }
         let row = if cells.len() == 1 { cells[0].clone() } else { "$result { ${std.text.join(cells, ", ")} }" }
-        if many { code.push("        _out.push($row)\n    }\n") }
+        if visit { code.push("        _out += 1\n        if !_visit($row)? { break }\n    }\n") }
+        else if many { code.push("        _out.push($row)\n    }\n") }
         else { code.push("    let _out = $row\n    while ($st.step()$check) {}\n") }
     }
     code.push("    $st.reset()$check\n")

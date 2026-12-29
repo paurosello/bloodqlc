@@ -95,7 +95,11 @@ pub fn example_session(schema: str) needs { std.sys.Fs, std.sys.Clock } fails { 
 
 The linear session owns the connection and finalizes every statement on close. It prepares each query on first use, binds new values on every call and reads the database again. A `sqlc.slice` query keeps one shape and replaces it when any list length changes. Multi-row queries decode chunks into owned results. Large text and blob fields use a fallback that reads the current row without repeating the statement.
 
-Pass `db.SqliteOptions { read_only: true }` as the second argument to `open` for a read-only database file. Foreign keys are enabled. The default busy timeout is 5,000 ms. On simple projections ordered by an integer primary key, the session can apply a positive literal `LIMIT` by stopping the cursor. Set `stream_limits: false` to keep the original limit in SQL. The [benchmark](benchmarks/README.md) measures both.
+Pass `db.SqliteOptions { read_only: true }` as the second argument to `open` for a read-only database file. Foreign keys are enabled. The default busy timeout is 5,000 ms.
+
+On simple projections ordered by an ascending integer primary key, the session can stop the cursor at a positive literal limit or a final, separately bound `i64` limit. Negative bounds mean no limit. Zero runs the original statement so database errors still surface. Shared parameters, offsets, joins and more complex orderings keep their SQL limits. Set `stream_limits: false` to use the original SQL for every page.
+
+Repeated scans can reuse an 8 KiB byte buffer per connection. The session also remembers bounded row counts to size result vectors. Returned values are owned, and every call reads current database contents.
 
 Use `exec_script` only for trusted SQL, including `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK`. Use the same session throughout a transaction. The session runs batches in order and leaves transaction boundaries to the caller. When a `RETURNING` result can fail decoding, the generator uses a savepoint so a failed decode can undo that write inside an existing transaction. A single insert that returns only its typed bound columns and generated integer key can omit the savepoint. Keep the database schema in sync with the generator inputs.
 
@@ -126,6 +130,22 @@ pub fn example() needs { sql.Db } fails { sql.Error } {
 
 Provide `sql.sqlite.Memory`, `sql.sqlite.Open` or a compatible `sql.Db` layer in the caller. Apply your schema before invoking the queries. For transactions, use `provide { sql.InTx(tx.id()) }` inside `sql.tx` or `sql.tx_write`. The [integration tests](examples/authors/main_tests.blood) include rollback and missing-row cases.
 
+For SQLite and MySQL, portable queries with one `sqlc.slice` occurrence can use precomputed SQL and statement IDs for lengths 0 through 8. Long statements get fewer variants to limit generated source size. Larger lists and multiple list occurrences expand dynamically with ID zero. All user values remain bound parameters.
+
+## Visiting rows
+
+Set `emit_visitors: true` to add a `visit_...` function or method for each read-only `:many` query. The [PostgreSQL example](examples/dialects/visitor_tests.blood) can stop after the first ten tickets.
+
+```blood
+let ids: Vec<i64> = []
+let count = pg.visit_list_tickets(ticket_ids) { move ticket =>
+    ids.push(ticket.id)
+    ids.len() < 10
+}?
+```
+
+The callback owns each row. Returning `false` stops iteration and includes that row in the count. An empty result returns zero. Callback failures propagate. A direct SQLite session can stop reading at a chunk boundary and resets the statement for reuse. The portable `sql.Db` API buffers the driver's response before the callback runs. Visiting avoids building a second typed vector and skips decoding any remaining rows.
+
 ## Commands
 
 | Command | Behavior |
@@ -143,6 +163,8 @@ Schema and query inputs accept a file, directory, list or filename glob (`*`, `?
 
 Generation computes all outputs first, checks path collisions and refuses to replace files without the generated header. Changed files are replaced atomically one at a time. No files are deleted.
 
+Use `bloodqlc --stats generate` to see one JSON object on stderr. The flag also works with `compile`, `vet` and `diff`. `build_ns` includes reading the config and inputs, analysis and any code generation. `publish_ns` covers comparing files, printing differences or writing changes. `heap_allocs` and `heap_bytes` count cumulative Blood heap requests across both phases. `output_bytes` counts generated source bytes, including unchanged files.
+
 ## SQL and type mapping
 
 Both `-- name: GetAuthor :one` and `/* name: GetAuthor :one */` are supported. Each annotation names one statement. Use an uppercase initial, unique names and semicolons between statements.
@@ -159,7 +181,11 @@ Both `-- name: GetAuthor :one` and `/* name: GetAuthor :one */` are supported. E
 | `:batchexec` | A vector of affected row counts. |
 | `:copyfrom` | Total affected rows using batched inserts. Native wire COPY is outside this implementation. |
 
-Batches use `sql.Db.run_batch` and propagate the first error. Use an explicit transaction when the batch must be atomic.
+Portable batches use `sql.Db.run_batch` and propagate the first error. Direct SQLite sessions execute batches on their own connection. Use an explicit transaction when the batch must be atomic.
+
+For a plain `:copyfrom` insert such as `INSERT INTO products(description, price) VALUES (?, ?)`, `copyfrom_rows: 4` groups up to four inputs per statement. Seven inputs use statements of four, two and one row. The generator limits each group to the engine's parameter budget and keeps expressions, conflict clauses and multi-tuple inputs on the single-statement-per-input path.
+
+Grouping can reduce round trips and file-backed autocommits. It changes statement-level trigger behavior and which rows can succeed before a failure. Keep the default of one row when those boundaries matter. In our in-memory SQLite transaction tests, executing the original prepared statement once per input was faster.
 
 - PostgreSQL uses numbered `$1` placeholders. SQLite accepts `?` and `?1`. MySQL uses `?`. Use `sqlc.arg(name)` or `sqlc.narg(name)` for named and nullable arguments. `@name` works on PostgreSQL and SQLite.
 - `sqlc.slice(ids)` expands SQLite and MySQL `IN` lists into bound placeholders. An empty slice emits the SQL literal `NULL`. On PostgreSQL use `ANY(sqlc.arg(ids)::bigint[])`.
@@ -180,6 +206,8 @@ All settings below belong under `gen.blood`.
 | `omit_unused_structs` | `false` | Keep only table models returned or embedded by a query |
 | `emit_exported_queries` | `false` | Expose SQL constants, including the unexpanded template for slice queries |
 | `emit_prepared_queries` | `true` | Assign nonzero statement IDs for adapter caching of fixed SQL shapes |
+| `emit_visitors` | `false` | Add row callbacks for read-only `:many` queries. The library option is `visitors`. |
+| `copyfrom_rows` | `1` | Maximum rows per eligible `:copyfrom` insert, from 1 to 1024 |
 | `emit_sqlite_session` | `true` for SQLite | Generate `SqliteQueries` on a dedicated connection |
 | `emit_portable` | `false` | Include portable functions alongside the SQLite session |
 | `crypt_sqlite` | `false` | Use Crypt’s system SQLite wrapper for the session |
@@ -209,6 +237,16 @@ let files = bloodqlc.compile(
 )?
 ```
 
+For repeated compilations, parse migrations once and pass different query sets or options to the same schema.
+
+```blood
+let catalog = bloodqlc.Schema.parse("postgresql", migrations)?
+let reads = catalog.compile(read_queries, bloodqlc.Options { package_name: "app.reads" })?
+let writes = catalog.compile(write_queries, bloodqlc.Options { package_name: "app.writes" })?
+```
+
+SQLite recreates its isolated validation database on each compilation. The CLI automatically reuses the catalog for consecutive jobs with the same engine and ordered schema paths. If query paths also match, it reuses the analysis while applying each job's output options and vet rules independently.
+
 ## Verification and scope
 
 ```sh
@@ -227,12 +265,40 @@ blood run -- generate -f tests/sqlite/sqlc.yaml
 
 SQLite compilation applies schema DDL to an isolated in-memory `bsqlite` catalog and prepares the rewritten queries without stepping them. The SQLite example supports both `SqliteQueries` and `sql.sqlite.Memory`. The [dialect tests](examples/dialects/queries_tests.blood) use `sql.Recorder` to check SQL, parameter ordering, conversions and batch behavior for PostgreSQL and MySQL. Those two engines use static analysis. A compatible database layer is needed for live execution.
 
+With Docker available, run `sh tests/docker/run.sh` for [live PostgreSQL and MySQL checks](tests/docker/README.md) using disposable local databases.
+
 This is a local port with a supported SQL subset. The analyzer covers common DDL, migrations, CRUD, joins, aggregates, views, nonrecursive CTEs, derived tables, correlated subqueries and compound queries. It does not implement every vendor grammar, extension or type coercion. SQLite statements must also be supported by the pinned Blood SQLite engine.
 
 `vet` supports local comparisons, `&&`, `||`, `!`, string predicates, ASCII case conversion, and sizes over query metadata. See [the example rules](examples/dialects/sqlc.yaml). Full CEL, live server analysis and EXPLAIN, remote or cloud commands, and external generator plugins are outside this port.
 
 ## Benchmarks
 
-See [before and after results](benchmarks/performance/README.md) for all suites. The [AnomalyCo migration benchmark](benchmarks/anomalyco/README.md) keeps Crypt on system SQLite and TodoBackend on Blood SQLite. A [macOS sync probe](benchmarks/anomalyco/probe/README.md) isolates time spent committing the write-ahead log.
+Median times compare release builds on Apple silicon with [2019814](https://github.com/paurosello/bloodqlc/commit/2019814). Each row measures one call or one generation run. Speedup is the old median divided by the new median.
+
+<!-- measurements:start -->
+
+| Engine | Workload | Pairs | Before | After | Speedup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| SQLite | Bound page of 257 integer pairs | 24 | 53.64 µs | 3.13 µs | 17.16× |
+| PostgreSQL | Live read of 128 tickets with arrays | 128 | 415.57 µs | 375.22 µs | 1.11× |
+| MySQL | Live insert of 31 products, groups of 4 | 128 | 48.06 ms | 14.42 ms | 3.33× |
+| SQLite | First author lookup | 96 | 2.69 µs | 2.85 µs | 0.94× |
+| SQLite | Warm author lookup | 120 | 149.97 ns | 141.34 ns | 1.06× |
+| SQLite | Portable cached update, combined build | 120 | 2.40 µs | 2.66 µs | 0.90× |
+| PostgreSQL | Live read of one ticket | 128 | 146.35 µs | 145.88 µs | 1.00× |
+| MySQL | Live read of one price | 128 | 195.94 µs | 195.55 µs | 1.00× |
+| SQLite | Generate 500 lookups | 40 | 8.75 ms | 6.87 ms | 1.27× |
+| PostgreSQL | Generate 1,000 lookups on 1,000 tables | 40 | 67.36 ms | 8.82 ms | 7.64× |
+| MySQL | Generate 200 queries with 100 columns | 40 | 54.47 ms | 12.71 ms | 4.29× |
+
+<!-- measurements:end -->
+
+Live PostgreSQL and MySQL timings include local container and network costs. The 31-product insert opts into four rows per statement. Single-row writes remain the default. SQLite sessions include both first-use and warmed examples.
+
+Run `sh benchmarks/reproduce.sh` from a full clone with Git, Blood 0.0.24 and Python 3.9+. See [reproduction instructions](benchmarks/README.md#reproduce-all-engines) for the full suite, live databases and offline analysis of the [raw samples](benchmarks/samples.zip).
+
+The [compiler benchmarks](benchmarks/compiler/README.md) compare `compile`, `generate` and `diff` on 14 projects. The [generated query benchmarks](benchmarks/engines/README.md) cover direct SQLite sessions, PostgreSQL and MySQL client costs, and live database calls. Both reports include reproduction commands and full result tables.
+
+The [earlier SQLite results](benchmarks/performance/README.md) include the [AnomalyCo migration benchmark](benchmarks/anomalyco/README.md), which keeps Crypt on system SQLite and TodoBackend on Blood SQLite. A [macOS sync probe](benchmarks/anomalyco/probe/README.md) isolates time spent committing the write-ahead log.
 
 The [SQLite comparison](benchmarks/README.md) covers inline Blood SQL, typed and manual prepared statements, the portable generated API, a handwritten native control and the generated session. See the [warm results](benchmarks/session/README.md), [first execution and reuse](benchmarks/first/README.md) and [upstream research](benchmarks/research.md).

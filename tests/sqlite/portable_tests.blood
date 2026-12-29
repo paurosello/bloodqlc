@@ -26,3 +26,24 @@ test "packed SQLite wide rows match the generated portable decoder" {
         }
     }
 }
+
+test "portable slices bind repeated lists and following scalar values in SQL order" {
+    provide { sql.Recorder(.Sqlite) } {
+        let names: Vec<str> = ["?1", "quoted '", "雪"]
+        let ids: Vec<i64> = [7, 21, 10]
+        let _ = db.filter_messages(db.FilterMessagesParams { ids: [], names: names.clone(), start_id: -1 })?
+        let _ = db.repeated_lists(db.RepeatedListsParams { ids: ids.clone(), skip: "?" })?
+        let calls = sql.RecorderCtrl.calls()
+        let .Query { sql: first, params: mixed } = calls[0] else { fail sql.Error.Usage }
+        assert first.contains("id IN (NULL) OR body IN (?, ?, ?)")
+        assert mixed.len() == 4 && mixed[3] == sql.int(-1)
+        for i in 0..names.len() { assert mixed[i] == sql.text(names[i]) }
+        let .Query { sql: second, params: repeated } = calls[1] else { fail sql.Error.Usage }
+        assert second.contains("id IN (?, ?, ?) OR id IN (?, ?, ?)")
+        assert repeated.len() == 7 && repeated[6] == sql.text("?")
+        for i in 0..ids.len() {
+            assert repeated[i] == sql.int(ids[i])
+            assert repeated[i + ids.len()] == repeated[i]
+        }
+    }
+}

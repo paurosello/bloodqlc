@@ -1,0 +1,87 @@
+namespace bloodqlc
+
+test "fallback binds share the nearest comparison only within its clause" {
+    let db = fixture("postgresql")?
+    let q = check_query(db, "-- name: Match :many\nselect id from authors where id in (@x, @y, @z) or name in (@a, @b, sqlc.narg(c)) or (@missing is null)")?
+    assert q.params.len() == 7
+    for i in 0..3 {
+        assert q.params[i].typ == "integer"
+        assert q.params[i].source_name == "id"
+    }
+    for i in 3..6 {
+        assert q.params[i].typ == "text"
+        assert q.params[i].source_name == "name"
+    }
+    assert !q.params[4].nullable && q.params[5].nullable
+    assert q.params[6].typ == "any"
+    assert (try check_query(db, "-- name: Conflict :many\nselect id from authors where id in (@x, @y) or name = @y")).is_err()
+}
+
+test "bind slots preserve positions and repeated names across short and long lists" {
+    for count in [6u64, 7, 8, 9, 64] {
+        let sql = r"select @first, $1"
+        for _ in 2..count { sql.push(", @first") }
+        let pg = bind_slots(lex(sql, "postgresql")?, "postgresql")?
+        assert pg.params.len() == 2 && pg.params[1].name == "first"
+        assert bind_slot(pg, 1) == .Some(1u64)
+        assert bind_slot(pg, 3) == .Some(0u64)
+        assert bind_slot(pg, count*2-1) == .Some(1u64)
+        let sqlite = bind_slots(lex(sql, "sqlite")?, "sqlite")?
+        assert sqlite.params.len() == 1 && sqlite.params[0].name == "first"
+        assert bind_slot(sqlite, count*2-1) == .Some(0u64)
+        let args = "select sqlc.arg(x)"
+        for _ in 1..count { args.push(", sqlc.arg(x)") }
+        let mysql = bind_slots(macros(lex(args, "mysql")?)?, "mysql")?
+        assert mysql.params.len() == count
+        assert bind_slot(mysql, count*2-1) == .Some(count-1)
+    }
+}
+
+test "top-level boundaries ignore quoted names and nested clauses" {
+    let db = fixture("postgresql")?
+    let source = "-- name: Pick :many\nselect a.id as \"from\", (select max(b.id) from books b where b.author_id = a.id) as \"union\", 'returning' as note from authors a where a.id = @key order by \"from\""
+    let q = check_query(db, source)?
+    assert q.fields.len() == 3 && q.fields[0].name == "from"
+    assert q.fields[1].name == "union" && q.fields[1].nullable
+    assert q.params.len() == 1 && q.params[0].typ == "integer"
+    let mixed = check_query(db, "-- name: Expand :many\nselect *, @tag::text as label from authors where id = @id")?
+    assert mixed.sql == r"select id, name, bio, $1::text as label from authors where id = $2"
+}
+
+test "indexed result aliases retain ordinary column lookup and diagnostics" {
+    let db = fixture("postgresql")?
+    let sql = "-- name: Ordered :many\nselect id as k0"
+    let order = " order by k0"
+    for i in 1..48 {
+        sql.push(", id as k$i")
+        order.push(", k$i")
+    }
+    sql.push(" from authors$order, name")
+    assert check_query(db, sql)?.fields.len() == 48
+    assert (try check_query(db, "$sql, unknown_field")).is_err()
+}
+
+test "large joins retain outer nullability, parent references and alias checks" {
+    let db = fixture("postgresql")?
+    let source = "authors a0"
+    for i in 1..24 { source.push(" left join authors a$i on a$i.id = a0.id") }
+    let sql = "-- name: Joined :many\nselect a0.id, a23.name from $source"
+    let q = check_query(db, "$sql where a23.name = @name and exists (select 1 from books b where b.author_id = a23.id)")?
+    assert !q.fields[0].nullable && q.fields[1].nullable
+    assert q.params[0].nullable && q.params[0].typ == "text"
+    assert (try check_query(db, "$sql, books a12")).is_err()
+    assert (try check_query(db, "$sql where a24.id = 1")).is_err()
+}
+
+test "inserts use declared or explicit column order across repeated rows" {
+    let db = fixture("mysql")?
+    let implicit = check_query(db, "-- name: Add :exec\ninsert into authors values (?, ?, ?), (?, ?, ?)")?
+    let explicit = check_query(db, "-- name: Add :exec\ninsert into authors (bio, id, name) values (?, ?, ?), (?, ?, ?)")?
+    for i in [0u64, 3] {
+        assert implicit.params[i].typ == "integer" && implicit.params[i+2].nullable
+        assert explicit.params[i].nullable && explicit.params[i+1].typ == "integer"
+        assert explicit.params[i+2].source_name == "name"
+    }
+    assert (try check_query(db, "-- name: Bad :exec\ninsert into authors (id, name) values (?)")).is_err()
+    assert (try check_query(db, "-- name: Bad :exec\ninsert into authors (unknown_column) select id from books")).is_err()
+}

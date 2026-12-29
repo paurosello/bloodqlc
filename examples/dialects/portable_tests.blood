@@ -1,0 +1,90 @@
+namespace dialects
+
+test "portable slice expansion keeps exact SQL and argument order across block boundaries" {
+    for size in [0u64, 1, 15, 16, 17, 31, 32, 33, 513] {
+        let ids: Vec<i64> = []
+        for i in 0..size { ids.push(500 - i.to_i64()) }
+        provide { sql.Recorder(.Mysql) } {
+            assert mysql.get_prices(ids)?.is_empty()
+            let calls = sql.RecorderCtrl.calls()
+            let .Query { sql: statement, params } = calls[0] else { fail sql.Error.Usage }
+            let placeholders = if size == 0 { "NULL" } else { std.text.join(Vec.filled(size, "?"), ", ") }
+            assert statement == "SELECT price FROM products WHERE id IN ($placeholders) ORDER BY id"
+            assert params.len() == size
+            for i in 0..size { assert params[i] == sql.int(ids[i]) }
+        }
+    }
+}
+
+priv fn array_rows(labels: str, watchers: str) -> sql.Rows {
+    sql.Rows {
+        columns: ["id", "status", "labels", "watchers"],
+        items: [sql.Record { vals: [sql.int(4), sql.text("open"), sql.text(labels), sql.text(watchers)] }],
+    }
+}
+
+test "PostgreSQL array codecs round trip large escaped text and signed integer limits" {
+    let long = std.text.repeat("東京🦑,", 200)
+    let labels: Vec<str> = ["", "NULL", "\"", "\\", "a,ü\\\"b", long.clone()]
+    let encoded = r#"{"","NULL","\"","\\","a,ü\\\"b",""#
+    encoded.push(long)
+    encoded.push("\"}")
+    let watchers: Vec<i64> = [std.i64.MIN, -1, 0, std.i64.MAX]
+    let numbers = "{-9223372036854775808,-1,0,9223372036854775807}"
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_rows(array_rows(encoded, numbers))
+        let ticket = pg.create_ticket(pg.CreateTicketParams {
+            status: .Open, labels: labels.clone(), watchers: .Some(watchers.clone()),
+        })?
+        assert ticket.labels == labels
+        assert ticket.watchers == .Some(watchers.clone())
+        let calls = sql.RecorderCtrl.calls()
+        let .Returning { params, .. } = calls[0] else { fail sql.Error.Usage }
+        assert params[1] == sql.text(encoded)
+        assert params[2] == sql.text(numbers)
+    }
+}
+
+test "PostgreSQL array decoder rejects malformed later items" {
+    provide { sql.Recorder(.Postgres) } {
+        for labels in ["{a,NULL}", "{a,,b}", "{a,}", "{a,\"oops}", "{a,\\}", "{\"x\"y}"] {
+            sql.RecorderCtrl.push_rows(array_rows(labels, "{}"))
+            assert (try pg.list_tickets([4])) is .Err(.Decode)
+        }
+        for watchers in ["{1,2,x}", "{1,9223372036854775808}", "{1,NULL}"] {
+            sql.RecorderCtrl.push_rows(array_rows("{}", watchers))
+            assert (try pg.list_tickets([4])) is .Err(.Decode)
+        }
+    }
+}
+
+priv layer SliceProbe: sql.Db {
+    fn dialect() -> sql.Dialect { .Mysql }
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, text: str, params: [sql.Val], id: u64) -> sql.BatchOut fails { sql.Error } {
+        assert kind == .Query
+        if params.len() <= 8 {
+            assert id == std.num.max(1u64, std.hash.wyhash(text, 0))
+        } else { assert id == 0 }
+        if params.is_empty() { assert text.contains("IN (NULL)") }
+        for i in 0..params.len() { assert params[i] == sql.int(i.to_i64()) }
+        .Rows { rows: sql.Rows { columns: ["price"], items: [] } }
+    }
+    fn exec_script(_s: str) {}
+    fn begin(_mode: sql.TxMode) -> u64 { 1 }
+    fn commit(_tx: u64) {}
+    fn rollback(_tx: u64) {}
+}
+
+test "small MySQL lists use the exact SQL key and dynamically sized lists bypass preparation" {
+    provide { SliceProbe } {
+        let ids: Vec<i64> = []
+        for i in 0..12u64 {
+            assert mysql.get_prices(ids)?.is_empty()
+            let n = mysql.visit_get_prices(ids) { move price => !price.is_empty() }?
+            assert n == 0
+            ids.push(i.to_i64())
+        }
+        let huge = Vec.filled(65_536, 1i64)
+        assert (try mysql.get_prices(huge)) is .Err(.Usage)
+    }
+}

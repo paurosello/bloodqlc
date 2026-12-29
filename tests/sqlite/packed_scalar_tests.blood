@@ -1,0 +1,34 @@
+namespace session_tests
+
+test "packed scalar reads transfer oversized text and blobs, validate and recover" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let p = input(64)
+        p.maybe_label = .Some(p.label.clone())
+        p.maybe_payload = .Some(p.payload.clone())
+        let _ = q.put_sample(p)?
+        let message = q.put_message(p.label)?
+        let text = q.read_text(message.id)?
+        let label = q.read_label(p.id)?
+        let payload = q.read_payload(p.id)?
+        let blob = q.read_blob(p.id)?
+        assert text == p.label && label == p.maybe_label
+        assert payload == p.payload && blob == p.maybe_payload
+        q.exec_script("UPDATE samples SET maybe_label = CAST(maybe_payload AS TEXT)")?
+        assert (try q.read_label(p.id)) is .Err(.Decode)
+        q.exec_script("UPDATE samples SET maybe_label = NULL, maybe_payload = NULL, payload = X''")?
+        assert q.read_label(p.id)?.is_none() && q.read_blob(p.id)?.is_none()
+        assert q.read_payload(p.id)?.is_empty()
+        q.exec_script("UPDATE samples SET maybe_label = CAST(payload AS TEXT), maybe_payload = label")?
+        assert q.read_label(p.id)? == .Some("")
+        assert (try q.read_blob(p.id)) is .Err(.Decode)
+        q.exec_script("UPDATE messages SET body = CAST(X'ff' AS TEXT)")?
+        assert (try q.read_text(message.id)) is .Err(.Decode)
+        q.exec_script("UPDATE messages SET body = 'ok'")?
+        assert q.read_text(message.id)? == "ok"
+        assert text == p.label && label == p.maybe_label
+        assert payload == p.payload && blob == p.maybe_payload
+    }
+}

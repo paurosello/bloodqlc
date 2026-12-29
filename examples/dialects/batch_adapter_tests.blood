@@ -1,0 +1,100 @@
+namespace dialects
+
+@derive(Copy)
+priv enum BatchFault { None, Short, Extra, WrongKind }
+
+// The adapter rejects individual runs. The caller must pass the complete
+// ordered batch through InTx, even for one or two inputs.
+priv layer BatchProbe(size: u64, fault: BatchFault): sql.Db {
+    fn dialect() -> sql.Dialect { .Postgres }
+
+    fn run(_scope: sql.TxScope, _kind: sql.BatchKind, _s: str, _args: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        fail sql.Error.Usage
+    }
+
+    fn run_batch(scope: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        assert scope == .In(42)
+        assert !ops.is_empty() && ops.len() == size
+        if fault is .Short { return [] }
+        if fault is .WrongKind {
+            if ops[0].kind == .Exec { return [.Rows { rows: ticket_rows() }] }
+            return [.Exec { changes: 1 }]
+        }
+        let results: Vec<sql.BatchOut> = []
+        for i in 0..ops.len() {
+            let op = ops[i]
+            assert op.kind == .Exec
+            assert op.sql == r#"UPDATE tickets SET status = $1 WHERE id = $2"#
+            assert op.stmt_id != 0 && op.stmt_id == ops[0].stmt_id
+            assert op.params == [sql.text("closed"), sql.int(i.to_i64() + 1)]
+            results.push(.Exec { changes: i.to_i64() })
+        }
+        if fault is .Extra { results.push(.Exec { changes: 0 }) }
+        results
+    }
+
+    fn exec_script(_s: str) {}
+    fn begin(_mode: sql.TxMode) -> u64 { 42 }
+    fn commit(_tx: u64) {}
+    fn rollback(_tx: u64) {}
+}
+
+test "portable batches preserve adapter grouping, statement identity and transaction scope" {
+    for size in [0u64, 1, 2, 3, 32] {
+        let input: Vec<pg.ChangeStatusParams> = []
+        for i in 0..size { input.push(pg.ChangeStatusParams { status: .Closed, id: i.to_i64() + 1 }) }
+        provide { BatchProbe(size, .None), sql.InTx(42) } {
+            let changes = pg.change_status(input)?
+            assert changes.len() == size
+            for i in 0..size { assert changes[i] == i.to_i64() }
+        }
+    }
+}
+
+test "portable batches reject wrong result counts and kinds" {
+    let update = pg.ChangeStatusParams { status: .Closed, id: 1 }
+    let faults: Vec<BatchFault> = [.Short, .Extra, .WrongKind]
+    for fault in faults {
+        provide { BatchProbe(1, fault), sql.InTx(42) } {
+            assert (try pg.change_status([update])) is .Err(.Internal)
+        }
+    }
+    provide { BatchProbe(1, .WrongKind), sql.InTx(42) } {
+        assert (try pg.get_tickets([1])) is .Err(.Internal)
+        assert (try pg.list_ids([.Open])) is .Err(.Internal)
+        assert (try pg.import_tickets([pg.ImportTicketsParams { status: .Open, labels: [] }])) is .Err(.Internal)
+    }
+}
+
+test "portable batchone takes only the first row and propagates later errors" {
+    provide { sql.Recorder(.Postgres) } {
+        for size in [1u64, 2, 3] {
+            for _ in 0..size { sql.RecorderCtrl.push_rows(ticket_rows()) }
+            let rows = pg.get_tickets(Vec.filled(size, 4i64))?
+            assert rows.len() == size
+            for item in rows { assert item.id == 4 && item.labels[1] == "\"x\"" }
+        }
+        sql.RecorderCtrl.push_rows(ticket_rows())
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: [], items: [] })
+        assert (try pg.get_tickets([4, 5])) is .Err(.NotFound)
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: [], items: [sql.Record { vals: [sql.int(4)] }] })
+        assert (try pg.get_tickets([4])) is .Err(.Decode)
+        sql.RecorderCtrl.push_rows_err(.Usage)
+        assert (try pg.get_tickets([4])) is .Err(.Usage)
+    }
+}
+
+test "batchmany checks every record and copyfrom propagates adapter failures" {
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["id"], items: [
+            sql.Record { vals: [sql.int(4)] }, sql.Record { vals: [] },
+        ] })
+        assert (try pg.list_ids([.Open])) is .Err(.Decode)
+        sql.RecorderCtrl.clear_calls()
+        let item = pg.ImportTicketsParams { status: .Closed, labels: ["a,b"] }
+        sql.RecorderCtrl.push_exec(2)
+        sql.RecorderCtrl.push_exec_err(.Usage)
+        assert (try pg.import_tickets(Vec.filled(3, item))) is .Err(.Usage)
+        assert sql.RecorderCtrl.call_count() == 2
+    }
+}

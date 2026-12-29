@@ -27,6 +27,48 @@ priv fn matching_model(db: Catalog, fields: Vec<Column>) -> str {
     table.name.clone()
 }
 
+// Record top-level boundaries once. Parenthesized and quoted keywords
+// must never terminate a projection or introduce a clause.
+@derive(Copy)
+priv struct Sections {
+    compound: u64
+    relation: u64
+    projection: u64
+    returning: u64
+    clause: u64
+    nested: u64
+}
+
+priv fn sections(ts: Vec<Token>, begin: u64, end: u64) -> Sections {
+    let parts = Sections { compound: end, relation: end, projection: end, returning: end, clause: end, nested: end }
+    let depth = 0u64
+    let verb = at(ts, begin)
+    let target = if verb == "insert" || verb == "replace" { "into" } else { "from" }
+    for i in begin..end {
+        let t = ts[i]
+        if t.kind == .Symbol {
+            if t.value == "(" {
+                depth += 1
+                if parts.nested == end && at(ts, i+1) is "select" | "with" { parts.nested = i }
+            } else if t.value == ")" && depth > 0 { depth -= 1 }
+            continue
+        }
+        if depth != 0 || t.kind != .Word { continue }
+        let v = t.value
+        if v is "union" | "except" | "intersect" { parts.compound = i; break }
+        if v == "returning" && parts.returning == end { parts.returning = i }
+        if i == begin { continue }
+        if parts.relation == end && v == target { parts.relation = i }
+        if parts.projection == end && v is "from" | "where" | "limit" | "order" | "group" | "having" | "offset" | "for" {
+            parts.projection = i
+        }
+        if parts.clause == end && v is "on" | "where" | "order" | "group" | "having" | "set" | "limit" | "offset" {
+            parts.clause = i
+        }
+    }
+    parts
+}
+
 priv fn check_clauses(scope: Scope, ts: Vec<Token>, begin: u64, end: u64, fields: Vec<Column>) fails { Diagnostic } {
     let i = begin
     while i < end {
@@ -34,14 +76,14 @@ priv fn check_clauses(scope: Scope, ts: Vec<Token>, begin: u64, end: u64, fields
         if pos == end { break }
         let v = at(ts, pos)
         i = pos + 1
-        if v == "on" && among(at(ts, i), ["conflict", "duplicate"]) { continue }
+        if v == "on" && at(ts, i) is "conflict" | "duplicate" { continue }
         if v == "order" || v == "group" {
             if at(ts, i) != "by" { fail problem("expected BY after $v") }
             i += 1
         }
         let stop = seek(ts, i, end, ["where", "order", "group", "having", "limit", "offset", "from",
             "returning", "join", "left", "right", "inner", "full", "cross", "for", "window", "fetch"])
-        if i >= stop || comparison(at(ts, stop-1)) || among(at(ts, stop-1), ["and", "or", ",", "is", "not"]) {
+        if i >= stop || comparison(at(ts, stop-1)) || at(ts, stop-1) is "and" | "or" | "," | "is" | "not" {
             fail problem("incomplete $v clause")
         }
         if v == "set" {
@@ -56,11 +98,14 @@ priv fn check_clauses(scope: Scope, ts: Vec<Token>, begin: u64, end: u64, fields
     }
 }
 
-priv fn analyze(db: Catalog, ts: Vec<Token>, start: u64, end: u64, mut plan: Plan, depth: u64, parents: Vec<Relation> = []) -> (Vec<Column>, bool) fails { Diagnostic } {
+priv fn analyze(db: Catalog, ts: Vec<Token>, start: u64, end: u64, mut plan: Plan, depth: u64, parents: Vec<Relation> = [], ctes: Vec<Table> = []) -> (Vec<Column>, bool) fails { Diagnostic } {
     if depth > 64 { fail problem("query nesting exceeds 64") }
     if at(ts, start) == "with" {
-        let local = db.clone()
+        // Add CTEs in declaration order. A nested WITH copies only the
+        // visible CTEs and leaves the schema and sibling scopes untouched.
+        let local = ctes.clone()
         let pos = start+1
+        let writes_cte = false
         while pos < end {
             let name = expect_name(ts, pos)?
             pos += 1
@@ -72,61 +117,70 @@ priv fn analyze(db: Catalog, ts: Vec<Token>, start: u64, end: u64, mut plan: Pla
             }
             if at(ts, pos) != "as" || at(ts, pos+1) != "(" { fail problem("expected AS (...) for CTE '$name'") }
             let close = close_at(ts, pos+1)
-            let (cols, _) = analyze(local, ts, pos+2, close, mut plan, depth+1, parents)?
+            let (cols, modified) = analyze(db, ts, pos+2, close, mut plan, depth+1, parents, local)?
+            writes_cte = writes_cte || modified
             if !columns.is_empty() && cols.len() != columns.len() { fail problem("wrong column count for '$name'") }
             for j in 0..cols.len() {
                 cols[j].table = name.clone()
                 if !columns.is_empty() { cols[j].name = columns[j].clone() }
             }
-            local.tables.push(Table { name: name.clone(), columns: move cols })
+            local.push(projected_table(move name, move cols))
             pos = close+1
             if at(ts, pos) != "," { break }
             pos += 1
         }
-        return analyze(local, ts, pos, end, mut plan, depth+1, parents)?
+        let (fields, writes) = analyze(db, ts, pos, end, mut plan, depth+1, parents, local)?
+        return (move fields, writes_cte || writes)
     }
-    let union = seek(ts, start, end, ["union", "except", "intersect"])
+    let parts = sections(ts, start, end)
+    let union = parts.compound
     if union < end {
-        let (cols, writes) = analyze(db, ts, start, union, mut plan, depth+1, parents)?
+        let (cols, writes) = analyze(db, ts, start, union, mut plan, depth+1, parents, ctes)?
         let rhs = if at(ts, union+1) == "all" { union+2 } else { union+1 }
-        let (other, _) = analyze(db, ts, rhs, end, mut plan, depth+1, parents)?
+        let (other, _) = analyze(db, ts, rhs, end, mut plan, depth+1, parents, ctes)?
         if cols.len() != other.len() { fail problem("different column counts in compound query") }
         return (move cols, writes)
     }
-    let scope = relations(db, ts, start, end, mut plan, depth)?
-    scope.parents = parents.clone()
-    let pos = start
+    let scope = relations(db, ts, start, end, mut plan, depth, ctes, parents, parts.relation)?
+    let pos = parts.nested
     while pos < end {
-        if at(ts, pos) != "(" || !among(at(ts, pos+1), ["select", "with"]) {
+        if at(ts, pos) != "(" || !(at(ts, pos+1) is "select" | "with") {
             pos += 1
             continue
         }
         let close = close_at(ts, pos)
         if !scope.nested.contains(pos) {
-            let visible = scope.relations.clone()
-            for parent in parents { visible.push(parent.clone()) }
-            let (cols, _) = analyze(db, ts, pos+1, close, mut plan, depth+1, visible)?
+            let visible: Vec<Relation> = Vec.with_capacity(scope.relations.len() + parents.len())
+            for j in 0..scope.relations.len() { visible.push(parent_relation(scope.relations[j])) }
+            for j in 0..parents.len() { visible.push(parent_relation(parents[j])) }
+            let (cols, _) = analyze(db, ts, pos+1, close, mut plan, depth+1, visible, ctes)?
             scope.nested.insert(pos, move cols)
         }
         pos = close+1
     }
-    infer_params(scope, ts, start, end, mut plan)?
+    infer_params(db.engine, scope, ts, start, end, mut plan)?
     let writes = scope.verb != "select"
     let fields: Vec<Column> = []
-    let returning = seek(ts, start, end, ["returning"])
+    let returning = parts.returning
     if writes {
         if scope.verb == "update" && seek(ts, start, end, ["set"]) == end { fail problem("UPDATE requires SET") }
         if returning < end { fields = project(db, scope, ts, returning+1, end, mut plan)? }
     } else {
-        let stop = seek(ts, start+1, end, ["from", "where", "limit", "order", "group", "having", "offset", "for"])
-        fields = project(db, scope, ts, start+1, stop, mut plan)?
+        fields = project(db, scope, ts, start+1, parts.projection, mut plan)?
     }
-    check_clauses(scope, ts, start+1, returning, fields)?
+    check_clauses(scope, ts, parts.clause, returning, fields)?
     (move fields, writes)
 }
 
 priv fn compile_query(db: Catalog, stmt: Statement) -> Query fails { Diagnostic } {
-    let ts = macros(stmt.tokens)?
+    let copy = stmt.clone()
+    compile_statement(db, mut copy, true)?
+}
+
+/// On success the scanner reuses the token buffer. Only vet needs the
+/// original SQL as well as the rewritten text.
+priv fn compile_statement(db: Catalog, mut stmt: Statement, keep_original: bool) -> Query fails { Diagnostic } {
+    let ts = macros(std.mem.take(mut stmt.tokens))?
     let plan = bind_slots(ts, db.engine)?
     infer_calls(db, ts, mut plan)?
     let (fields, writes) = analyze(db, ts, 0, ts.len(), mut plan, 0)?
@@ -135,25 +189,29 @@ priv fn compile_query(db: Catalog, stmt: Statement) -> Query fails { Diagnostic 
         if stmt.command == ":copyfrom" && at(ts, 0) != "insert" { fail problem(":copyfrom requires INSERT") }
         for p in plan.params { if p.slice { fail problem("batch queries cannot use sqlc.slice") } }
     }
-    let rows = among(stmt.command, [":one", ":many", ":batchone", ":batchmany"])
+    let rows = stmt.command is ":one" | ":many" | ":batchone" | ":batchmany"
     if rows && fields.is_empty() { fail problem("${stmt.command} requires SELECT or RETURNING") }
     if !rows && !fields.is_empty() { fail problem("${stmt.command} cannot return rows") }
-    let sql = expand(stmt.sql, plan)?
+    let sql = if plan.edits.is_empty() && !keep_original { std.mem.take(mut stmt.sql) }
+        else { expand(stmt.sql, mut plan)? }
     if stmt.command == ":execlastid" {
-        if db.engine != "sqlite" || !among(at(ts, 0), ["insert", "replace"]) {
+        if db.engine != "sqlite" || !(at(ts, 0) is "insert" | "replace") {
             fail problem(":execlastid requires a SQLite INSERT or REPLACE")
         }
         sql.push("\nRETURNING rowid")
     }
-    let params = plan.params.clone()
+    let params = move plan.params
     for i in 0..params.len() {
         if params[i].name.is_empty() { params[i].name = "column_${i+1}" }
         if params[i].typ.is_empty() { params[i].typ = "any" }
     }
+    stmt.tokens = move ts
     let model = matching_model(db, fields)
     Query {
-        name: stmt.name.clone(), command: stmt.command.clone(), source: stmt.path.clone(), line: stmt.line,
-        original: stmt.sql.clone(), sql: move sql, fields: move fields, params: move params, model: move model, writes,
+        name: std.mem.take(mut stmt.name), command: std.mem.take(mut stmt.command),
+        source: std.mem.take(mut stmt.path), line: stmt.line,
+        original: if keep_original { std.mem.take(mut stmt.sql) } else { "" },
+        sql: move sql, fields: move fields, params: move params, model: move model, writes,
     }
 }
 
@@ -167,7 +225,7 @@ priv fn create_view(mut db: Catalog, ts: Vec<Token>, start: u64) fails { Diagnos
         col.table = name.clone()
         col.integer_key = false
     }
-    db.tables.push(Table { name: name.clone(), columns: move cols })
+    add_table(mut db, projected_table(move name, move cols))
 }
 
 test "compile CRUD, join, CTE and nullable macros" {

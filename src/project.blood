@@ -64,7 +64,7 @@ priv fn files(base: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails
             collect_files(path, "*.sql", false, 0, mut found)?
         } else if !path.ends_with(".down.sql") { found.push(path.clone()) }
         found.sort()
-        for f in found { result.push(f.clone()) }
+        for f in move found { result.push(move f) }
     }
     if result.is_empty() { fail problem("no SQL files matching ${std.text.join(paths, ", ")}") }
     result
@@ -73,8 +73,9 @@ priv fn files(base: str, paths: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails
 priv fn migration(src: str) -> str {
     let out = ""
     let down = false
-    for line in src.lines() {
-        let directive = lower(line.trim())
+    for line in std.text.lines_views(src) {
+        let trimmed = std.text.trim_view(line)
+        let directive = if trimmed.starts_with("--") { lower(trimmed.to_owned()) } else { "" }
         if among(directive, ["-- +goose down", "-- +migrate down", "-- migrate:down", "-- +dbmate down"]) { down = true }
         if among(directive, ["-- +goose up", "-- +migrate up", "-- migrate:up", "-- +dbmate up"]) { down = false }
         if !down { out.push(line); out.push("\n") }
@@ -90,51 +91,101 @@ priv fn sources(base: str, paths: Vec<str>) -> Vec<Source> needs { std.sys.Fs } 
     inputs
 }
 
-priv fn parse_source(input: Source, engine: str, query: bool) -> Vec<Statement> fails { Diagnostic } {
-    let text = input.text.replace("\r\n", "\n")
-    let src = if query { move text } else { migration(text) }
-    statements(input.path, src, engine, query) catch {
-        Diagnostic { message } => { fail problem("${input.path}:$message") }
-    }
-}
-
-priv struct Project {
-    db: Catalog
-    queries: Vec<Query>
-}
-
-priv fn compile_sources(engine: str, schema: Vec<Source>, inputs: Vec<Source>) -> Project fails { Diagnostic } {
-    let db = Catalog { engine: engine.clone() }
-    let queries: Vec<Query> = []
-    let ddl: Vec<Statement> = []
-    let names: Set<str> = Set.new()
-    for input in schema {
-        let path = input.path
-        for stmt in parse_source(input, engine, false)? {
-            if engine == "sqlite" && among(at(stmt.tokens, 0), ["create", "alter", "drop"]) {
-                ddl.push(stmt.clone())
+/// Preserve file-level diagnostic priority from the original three passes
+/// (tokens, statements, analysis). Only scan ahead after an error.
+priv fn scan_statement(mut scan: Scanner, path: str, src: str, engine: str, query: bool) -> Option<Statement> fails { Diagnostic } {
+    next_statement(mut scan, path, src, engine, query) catch {
+        Diagnostic { message } => {
+            loop {
+                let token = next_token(mut scan, src, engine) catch {
+                    Diagnostic { message: lexical } => { fail problem("$path:$lexical") }
+                }
+                if token.is_none() { break }
             }
-            apply_schema(mut db, stmt) catch {
-                Diagnostic { message } => { fail problem("$path:${stmt.line}: $message") }
-            }
+            fail problem("$path:$message")
         }
     }
+}
+
+/// Keep the common case of LF-only SQL free of file-sized copies.
+/// The lexer strips comments, so migration directives need a separate pass.
+priv fn scan_source(input: Source, engine: str, query: bool, consume: (mut Statement) -> Option<Diagnostic>) fails { Diagnostic } {
+    let crlf = input.text.contains("\r\n")
+    let directives = !query && input.text.contains("--")
+    let normalized = if crlf { input.text.replace("\r\n", "\n") } else { "" }
+    let text: view str = if crlf { normalized } else { input.text }
+    let up = if directives { migration(text) } else { "" }
+    let src: view str = if directives { up } else { text }
+    let scan = Scanner {}
+    while scan_statement(mut scan, input.path, src, engine, query)? is .Some(stmt) {
+        if consume(mut stmt) is .Some(err) {
+            while scan_statement(mut scan, input.path, src, engine, query)?.is_some() {}
+            fail err
+        }
+        stmt.tokens.clear()
+        scan.spare = move stmt.tokens
+    }
+}
+
+priv struct Ddl {
+    path: str
+    line: u64
+    sql: str
+}
+
+/// An immutable catalog shared by independent compilations. Keep just the
+/// SQLite DDL needed to recreate the validation database, never its handles.
+pub struct Schema {
+    priv db: Catalog
+    priv ddl: Vec<Ddl>
+}
+
+/// Apply migrations to the static catalog. SQLite engine validation occurs
+/// together with query preparation on each call to Schema.compile.
+pub fn Schema.parse(engine: str, schema: Vec<Source>) -> Schema fails { Diagnostic } {
+    validate_engine(engine)?
+    let db = Catalog { engine: engine.clone() }
+    let ddl: Vec<Ddl> = []
+    for input in schema {
+        scan_source(input, engine, false, { mut stmt =>
+            apply_schema(mut db, stmt) catch {
+                Diagnostic { message } => { return .Some(problem("${stmt.path}:${stmt.line}: $message")) }
+            }
+            if engine == "sqlite" && among(at(stmt.tokens, 0), ["create", "alter", "drop"]) {
+                ddl.push(Ddl { path: std.mem.take(mut stmt.path), line: stmt.line, sql: std.mem.take(mut stmt.sql) })
+            }
+            .None
+        })?
+    }
+    Schema { db: move db, ddl: move ddl }
+}
+
+priv fn analyze_inputs(schema: Schema, inputs: Vec<Source>, keep_original: bool = false) -> Vec<Query> fails { Diagnostic } {
+    let queries: Vec<Query> = []
+    let names: Set<str> = Set.new()
     for input in inputs {
-        let path = input.path
-        for stmt in parse_source(input, engine, true)? {
-            if !names.insert(stmt.name.clone()) { fail problem("$path:${stmt.line}: duplicate query '${stmt.name}'") }
-            let q = compile_query(db, stmt) catch {
-                Diagnostic { message } => { fail problem("$path:${stmt.line}: ${stmt.name}: $message") }
+        scan_source(input, schema.db.engine, true, { mut stmt =>
+            let path = input.path
+            if !names.insert_str_view(stmt.name) { return .Some(problem("$path:${stmt.line}: duplicate query '${stmt.name}'")) }
+            let q = compile_statement(schema.db, mut stmt, keep_original) catch {
+                Diagnostic { message } => { return .Some(problem("$path:${stmt.line}: ${stmt.name}: $message")) }
             }
             queries.push(move q)
-        }
+            .None
+        })?
     }
     if queries.is_empty() { fail problem("no named queries found") }
-    if engine == "sqlite" {
-        provide { std.sys.MemFs } { check_sqlite(ddl, db, queries)? }
+    if schema.db.engine == "sqlite" {
+        provide { std.sys.MemFs } { check_sqlite(schema.ddl, schema.db, queries)? }
     }
     queries.sort_by { a, b => a.name.cmp(b.name) }
-    Project { db: move db, queries: move queries }
+    queries
+}
+
+/// Compile an independent query set against a previously parsed schema.
+pub fn Schema.compile(schema: Schema, queries: Vec<Source>, options: Options = Options {}) -> Vec<Output> fails { Diagnostic } {
+    validate_namespace(options.package_name)?
+    generate(schema.db, analyze_inputs(schema, queries)?, options)?
 }
 
 priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.Fs } fails { Diagnostic, std.sys.IoError } {
@@ -145,20 +196,31 @@ priv fn outputs(config_path: str, command: str) -> Vec<Output> needs { std.sys.F
     }
     let all: Vec<Output> = []
     let paths: Set<str> = Set.new()
-    for job in jobs {
-        let schema = sources(base, job.schema)?
-        let inputs = sources(base, job.queries)?
-        if command == "compile" || command == "vet" {
-            let project = compile_sources(job.engine, schema, inputs)?
-            if command == "vet" { vet(job, project.queries)? }
-            continue
+    // Consecutive jobs often generate multiple packages or use separate
+    // query directories over the same migrations. Retain only the last job.
+    let schema = Schema { db: Catalog { engine: "" }, ddl: [] }
+    let queries: Vec<Query> = []
+    for i in 0..jobs.len() {
+        let job = jobs[i]
+        let checking = command == "compile" || command == "vet"
+        if checking || jobs.len() > 1 {
+            let reuse = i > 0 && job.engine == jobs[i-1].engine && job.schema == jobs[i-1].schema
+            if !reuse { schema = Schema.parse(job.engine, sources(base, job.schema)?)? }
+            if !reuse || job.queries != jobs[i-1].queries {
+                queries = analyze_inputs(schema, sources(base, job.queries)?, command == "vet")?
+            }
+            if command == "vet" { vet(job, queries)? }
+            if checking { continue }
         }
         let .Some(o) = job.options else { fail problem("$config_path: missing gen.blood output settings") }
         let dir = std.path.join(base, o.out)
-        for file in compile(job.engine, schema, inputs, o)? {
+        let outputs = if jobs.len() == 1 {
+            compile(job.engine, sources(base, job.schema)?, sources(base, job.queries)?, o)?
+        } else { generate(schema.db, queries, o)? }
+        for file in move outputs {
             let path = std.path.normalize(std.path.join(dir, file.path))
             if !paths.insert(path.clone()) { fail problem("multiple packages generate $path") }
-            all.push(Output { path: move path, content: file.content.clone() })
+            all.push(Output { path: move path, content: move file.content })
         }
     }
     all

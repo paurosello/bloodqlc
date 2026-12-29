@@ -1,0 +1,36 @@
+namespace session_tests
+
+// Compare one statement per input against groups of four. The driver
+// creates an empty working directory per process for the autocommit case.
+priv fn compare(path: str, work: str, iters: u64, transaction: bool)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let q = db.SqliteQueries.open(path)?
+    defer { assert db.SqliteQueries.close(move q) }
+    q.exec_script("CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")?
+    let batch: Vec<str> = []
+    for i in 0..32u64 { batch.push("message $i") }
+    for round in 0..6u64 {
+        if transaction { q.exec_script("BEGIN IMMEDIATE")? }
+        let total = 0i64
+        let a = std.perf.heap_allocs()
+        let b = std.perf.heap_bytes()
+        let t = std.perf.now_ns()
+        for _ in 0..iters { total += q.insert_messages(batch)? }
+        let elapsed = std.perf.now_ns() - t
+        let allocations = std.perf.heap_allocs() - a
+        let bytes = std.perf.heap_bytes() - b
+        assert total == (batch.len() * iters).to_i64()
+        let rows = q.read_messages()?
+        let batches = if transaction { iters } else { (round+1)*iters }
+        assert rows.len() == batch.len() * batches
+        for i in 0..rows.len() { assert rows[i] == batch[i % batch.len()] }
+        if transaction { q.exec_script("ROLLBACK")? }
+        std.sys.Stdio.write_out("$work,32,$round,$iters,$elapsed,$allocations,$bytes,$total\n")?
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    std.sys.Stdio.write_out("work,size,round,iterations,elapsed_ns,allocations,bytes,checksum\n")?
+    compare(":memory:", "MemoryTx", 1_000, true)?
+    compare("messages.db", "FileAutocommit", 1, false)?
+}

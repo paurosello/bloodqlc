@@ -1,0 +1,28 @@
+namespace dialects
+
+test "MySQL groups copy inputs using bound values and a smaller tail statement" {
+    provide { sql.Recorder(.Mysql) } {
+        let rows: Vec<mysql.InsertProductsParams> = []
+        for i in 0..7u64 {
+            rows.push(mysql.InsertProductsParams { description: "item ? '$i'", price: "$i.05" })
+        }
+        assert mysql.insert_products([])? == 0
+        sql.RecorderCtrl.push_exec(4)
+        sql.RecorderCtrl.push_exec(2)
+        sql.RecorderCtrl.push_exec(1)
+        assert mysql.insert_products(rows)? == 7
+        let calls = sql.RecorderCtrl.calls()
+        assert calls.len() == 3
+        let sizes = [4u64, 2, 1]
+        let index = 0u64
+        for i in 0..calls.len() {
+            let .Exec { sql: statement, params } = calls[i] else { fail sql.Error.Usage }
+            assert params.len() == sizes[i] * 2 && !statement.contains("item")
+            for j in 0..sizes[i] {
+                assert params[j*2] == sql.text(rows[index].description)
+                assert params[j*2+1] == sql.text(rows[index].price)
+                index += 1
+            }
+        }
+    }
+}

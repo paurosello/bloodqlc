@@ -4,6 +4,24 @@ priv fn is_batch(command: str) -> bool {
     among(command, [":batchone", ":batchmany", ":batchexec", ":copyfrom"])
 }
 
+// The caller handles empty input. Stack slices save the operation vector
+// on short batches. Encode the entire batch before submitting it once.
+priv const BATCH_HELPER: str = r##"
+priv fn _sqlc_run_batch<T>(batch: Vec<T>, op: T -> sql.BatchOp fails E) -> Vec<sql.BatchOut> needs { sql.Db } fails { sql.Error, E } {
+    let results = match batch.len() {
+        1 => sql.Db.run_batch(.Auto, [op(batch[0])?])?,
+        2 => sql.Db.run_batch(.Auto, [op(batch[0])?, op(batch[1])?])?,
+        _ => {
+            let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
+            for arg in batch { ops.push(op(arg)?) }
+            sql.Db.run_batch(.Auto, ops)?
+        }
+    }
+    if results.len() != batch.len() { fail sql.Error.Internal }
+    results
+}
+"##
+
 /// Each input becomes one operation on the current Db layer. InTx redirects
 /// the whole batch to its transaction, including reads of earlier writes.
 priv fn emit_batch(mut out: str, db: Catalog, o: Options, q: Query, result: str, scalar: bool, constant: str) fails { Diagnostic } {
@@ -15,18 +33,19 @@ priv fn emit_batch(mut out: str, db: Catalog, o: Options, q: Query, result: str,
     let element = if exec { "i64" } else if many { "Vec<$result>" } else { result.clone() }
     let ret = if copy { "i64" } else { "Vec<$element>" }
     let mode = if exec { "Exec" } else if q.writes { "Returning" } else { "Query" }
+    let empty = if copy { "0" } else { "[]" }
     out.push("pub fn $name(batch: Vec<$input>) -> $ret needs { sql.Db } fails { sql.Error } {\n")
-    out.push("    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())\n    for arg in batch {\n")
-    out.push("        let bindings: Vec<sql.Val> = [\n")
+    out.push("    if batch.is_empty() { return $empty }\n")
+    out.push("    let results = _sqlc_run_batch(batch) { arg =>\n")
+    out.push("        sql.BatchOp { kind: .$mode, sql: $constant, stmt_id: ${statement_id(o, q)}, params: [\n")
     let names = unique_names(q.params, o)
     for i in 0..q.params.len() {
         let v = if q.params.len() == 1 { "arg" } else { "arg.${names[i]}" }
         out.push("            ${encode_cell(db, o, q.params[i], v)?},\n")
     }
-    out.push("        ]\n        ops.push(sql.BatchOp { kind: .$mode, sql: $constant.clone(), params: move bindings, stmt_id: ${statement_id(o, q)} })\n    }\n")
+    out.push("        ] }\n    }?\n")
     if copy { out.push("    let out: i64 = 0\n") } else { out.push("    let out: $ret = Vec.with_capacity(batch.len())\n") }
-    out.push("    if ops.is_empty() { return out }\n    let results = sql.Db.run_batch(.Auto, ops)?\n")
-    out.push("    if results.len() != ops.len() { fail sql.Error.Internal }\n    for result in move results {\n")
+    out.push("    for result in move results {\n")
     if exec {
         out.push("        let .Exec { changes } = result else { fail sql.Error.Internal }\n")
         if copy { out.push("        out += changes\n") } else { out.push("        out.push(changes)\n") }
@@ -39,7 +58,11 @@ priv fn emit_batch(mut out: str, db: Catalog, o: Options, q: Query, result: str,
             out.push("            if record.vals.len() != $count { fail sql.Error.Decode }\n")
             out.push("            group.push($value)\n        }\n        out.push(move group)\n")
         } else {
-            out.push("        if rows.items.is_empty() { fail sql.Error.NotFound }\n        let record = std.mem.replace(mut rows.items[0], sql.Record { vals: [] })\n")
+            if scalar && !takes_cell(result) {
+                out.push("        let .Some(record) = rows.items.get_view(0) else { fail sql.Error.NotFound }\n")
+            } else {
+                out.push("        if rows.items.is_empty() { fail sql.Error.NotFound }\n        let record = std.mem.replace(mut rows.items[0], sql.Record { vals: [] })\n")
+            }
             out.push("        if record.vals.len() != $count { fail sql.Error.Decode }\n        out.push($value)\n")
         }
     }

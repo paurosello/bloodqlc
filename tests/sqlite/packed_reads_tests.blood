@@ -1,0 +1,92 @@
+namespace session_tests
+
+test "packed scans reuse overflow space without retaining bytes from previous rows" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let expected: Vec<db.Sample> = []
+        let sizes = [8191u64, 8192, 8192, 0, 3, 17000, 0, 16999, 8193, 13]
+        for i in 0..sizes.len() {
+            let p = input(i + 1)
+            p.payload = Vec.filled(sizes[i], i.to_u8())
+            p.maybe_payload = if i == 6 { .None } else { .Some(p.payload.clone()) }
+            p.label = "row $i Δ"
+            p.maybe_label = if i == 1 { .None } else { .Some("") }
+            expected.push(row(p))
+            assert q.put_sample(p)? == expected[i]
+        }
+        let all = q.all_samples()?
+        let blobs = q.blobs()?
+        assert all == expected
+        assert blobs.len() == all.len()
+        for i in 0..all.len() { assert blobs[i] == expected[i].maybe_payload }
+        q.exec_script("UPDATE samples SET maybe_payload = 'invalid' WHERE id = ${expected[2].id}")?
+        assert (try q.blobs()) is .Err(.Decode)
+        q.exec_script("DELETE FROM samples")?
+        assert q.blobs()?.is_empty()
+        assert q.all_samples()?.is_empty()
+        let _ = q.put_sample(input(7))?
+        assert q.all_samples()? == [row(input(7))]
+        assert all == expected
+        for i in 0..all.len() { assert blobs[i] == expected[i].maybe_payload }
+    }
+}
+
+test "packed text scans validate UTF-8 after an oversized value and recover on reuse" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let long = ""
+        for _ in 0..2500 { long.push("日🌕") }
+        let values: Vec<str> = [long.clone(), long.clone(), "", "short", long.clone()]
+        assert q.insert_messages(values)? == 5
+        let first = q.read_messages()?
+        assert first == values
+        q.exec_script("INSERT INTO messages(body) VALUES (CAST(X'FF' AS TEXT))")?
+        assert (try q.read_messages()) is .Err(.Decode)
+        q.exec_script("DELETE FROM messages WHERE id >= 3")?
+        assert q.read_messages()? == [long.clone(), long.clone()]
+        assert first == values
+    }
+}
+
+test "packed integer lookups rebind every slot after hits, misses, failed decoding and writes" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let p = input(0)
+        let _ = q.put_sample(p)?
+        let args = db.MatchSampleParams { key_id: p.id, flag: p.flag, min_amount: std.i64.MIN, upper_id: std.i64.MAX }
+        assert q.match_sample(args)? == p.label
+        args.flag = !p.flag
+        assert (try q.match_sample(args)) is .Err(.NotFound)
+        args.flag = p.flag
+        args.upper_id = p.id
+        assert (try q.match_sample(args)) is .Err(.NotFound)
+        args.upper_id = p.id + 1
+        args.min_amount = std.i64.MAX
+        assert (try q.match_sample(args)) is .Err(.NotFound)
+        args.min_amount = p.amount
+        assert q.match_sample(args)? == p.label
+
+        q.exec_script("INSERT INTO counters VALUES (1,-5,NULL),(2,6,NULL)")?
+        let key = db.MatchCounterParams { id: 1, score: -5 }
+        assert q.match_counter(key)? == 1
+        q.exec_script("BEGIN IMMEDIATE; UPDATE counters SET score = 7 WHERE id = 1")?
+        assert (try q.match_counter(key)) is .Err(.NotFound)
+        assert q.match_counter(db.MatchCounterParams { id: 1, score: 7 })? == 1
+        q.exec_script("ROLLBACK")?
+        assert q.match_counter(key)? == 1
+        assert q.match_counter(db.MatchCounterParams { id: 2, score: 6 })? == 2
+
+        q.exec_script("INSERT INTO messages VALUES (1,'one'),(2,CAST(X'FF' AS TEXT))")?
+        assert (try q.first_message_after(1)) is .Err(.Decode)
+        assert (try q.first_message_after(2)) is .Err(.Decode)
+        q.exec_script("UPDATE messages SET body = 'fixed' WHERE id = 2")?
+        assert q.first_message_after(1)? == "one"
+        assert q.first_message_after(2)? == "fixed"
+    }
+}

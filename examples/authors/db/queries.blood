@@ -123,19 +123,42 @@ pub fn list_authors() -> Vec<Author> needs { sql.Db } fails { sql.Error } {
     out
 }
 
+priv fn _sqlc_slice(mut query: str, count: u64) {
+    if count == 0 { query.push("NULL"); return }
+    let block = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+    let left = count
+    while left > 16 {
+        query.push(block)
+        left -= 16
+    }
+    query.push(block[0..left*3-2])
+}
+
 /// query.sql · ListByIDs :many
 pub fn list_by_ids(ids: Vec<i64>) -> Vec<Author> needs { sql.Db } fails { sql.Error } {
-    let query = ""
-    let bindings: Vec<sql.Val> = []
-    query.push(r#"SELECT id, name, bio FROM authors WHERE id IN ("#)
-    if ids.is_empty() { query.push("NULL") }
-    for item in 0..ids.len() {
-        if item > 0 { query.push(", ") }
-        query.push("?")
-        bindings.push(sql.ToVal.to_val(ids[item])?)
+    let _items = ids.len()
+    if _items > sql.Dialect.Sqlite.caps().max_bind_params { fail sql.Error.Usage }
+    let (query, _id) = match _items {
+        0 => (r#"SELECT id, name, bio FROM authors WHERE id IN (NULL) ORDER BY id"#, 8859011011999238406u64),
+        1 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?) ORDER BY id"#, 11851324229861814244u64),
+        2 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?) ORDER BY id"#, 11628384964759774969u64),
+        3 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?) ORDER BY id"#, 16427420128409276065u64),
+        4 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?, ?) ORDER BY id"#, 5517178940596801845u64),
+        5 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?, ?, ?) ORDER BY id"#, 2865074681282661038u64),
+        6 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id"#, 3937768943374896926u64),
+        7 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 13901925772241918754u64),
+        8 => (r#"SELECT id, name, bio FROM authors WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 14844231890267034056u64),
+        _ => {
+            let _sql = std.text.with_capacity(65 + 3 * _items)
+            _sql.push(r#"SELECT id, name, bio FROM authors WHERE id IN ("#)
+            _sqlc_slice(mut _sql, ids.len())
+            _sql.push(r#") ORDER BY id"#)
+            (move _sql, 0u64)
+        }
     }
-    query.push(r#") ORDER BY id"#)
-    let .Rows { rows } = sql.Db.run(.Auto, .Query, query, bindings, 0)? else { fail sql.Error.Internal }
+    let bindings: Vec<sql.Val> = Vec.with_capacity(_items)
+    for item in ids { bindings.push(sql.int(item)) }
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, query, bindings, _id)? else { fail sql.Error.Internal }
     let out: Vec<Author> = Vec.with_capacity(rows.items.len())
     for record in mut rows.items {
         if record.vals.len() != 3 { fail sql.Error.Decode }
@@ -173,7 +196,7 @@ pub fn update_bio(arg: UpdateBioParams) -> i64 needs { sql.Db } fails { sql.Erro
 }
 
 priv const SQLITE_SLOTS: u64 = 11
-priv const SQLITE_LENGTHS: u64 = 1
+priv const SQLITE_LENGTHS: u64 = 5
 
 @derive(Copy)
 pub struct SqliteOptions {
@@ -187,7 +210,10 @@ pub struct SqliteOptions {
 pub linear struct SqliteQueries {
     priv handle: u64
     priv statements: Vec<u64>
+    // Separate slots for slice lengths and bounded result capacity hints.
     priv lengths: Vec<u64>
+    // Reuse a single packed buffer across scans. Only owned values escape.
+    priv packed_bytes: Vec<u8> = []
     priv stream_limits: bool
 }
 
@@ -254,6 +280,11 @@ priv fn sqlite_check(handle: u64, code: i32) fails { sql.Error } {
 @inline
 priv fn sqlite_prepare(mut q: SqliteQueries, slot: u64, text: str, params: u32, columns: u32) -> u64 needs { std.sys.Fs } fails { sql.Error } {
     if q.statements[slot] != 0 { return q.statements[slot] }
+    _sqlite_prepare_new(mut q, slot, text, params, columns)?
+}
+
+@cold
+priv fn _sqlite_prepare_new(mut q: SqliteQueries, slot: u64, text: str, params: u32, columns: u32) -> u64 needs { std.sys.Fs } fails { sql.Error } {
     let st = 0u64
     sqlite_check(q.handle, bsqlite.c_bs_prepare(q.handle, text, mut st))?
     errdefer { let _ = bsqlite.c_bs_finalize(st) }
@@ -307,6 +338,7 @@ priv fn sqlite_recover(st: u64) needs { std.sys.Fs } {
 // bsqlite v0.0.24 packed row protocol, pkg/bsqlite/ffi.blood. A step
 // commits its current row. A range drain can also return uncommitted
 // successors. Acknowledge exactly those successors on the next drain.
+priv const SQLITE_RESET_FIRST: u32 = 1
 priv const SQLITE_STEP: u32 = 2
 priv const SQLITE_EAGER_DONE: u32 = 4
 priv const SQLITE_CLEAN_DONE: u64 = 10
@@ -328,11 +360,12 @@ priv struct SqliteCursor {
 /// When a live row does not fit the byte buffer, fetch its actual values
 /// without stepping again. The same packed field decoder handles both cases.
 @cold
-priv fn sqlite_large_row(st: u64, width: u32, mut tags: [u8], mut vals: [u64], mut bytes: Vec<u8>) fails { sql.Error } {
+priv fn sqlite_large_row(st: u64, width: u32, mut tags: [u8], mut vals: [u64], mut bytes: Vec<u8>) -> u64 fails { sql.Error } {
     let ncols = 0u32
     sqlite_check(st, bsqlite.c_bs_column_count(st, mut ncols))?
     if ncols != width { fail sql.Error.Decode }
     let empty: [u8; 0] = []
+    let used = 0u64
     for c in 0u32..width {
         let kind = 0u32
         sqlite_check(st, bsqlite.c_bs_column_type(st, c, mut kind))?
@@ -348,21 +381,25 @@ priv fn sqlite_large_row(st: u64, width: u32, mut tags: [u8], mut vals: [u64], m
         } else if kind == bsqlite.ABI_TEXT || kind == bsqlite.ABI_BLOB {
             let needed = 0u64
             sqlite_check(st, bsqlite.c_bs_column_blob(st, c, mut empty, mut needed))?
-            let start = bytes.len()
+            let start = used
             let end = start + needed
             if end > 0xffff_ffffu64 { fail sql.Error.Decode }
-            bytes.resize_u8(end, 0)
+            // The packed ABI also appends a NUL after each nonempty field.
+            // Reuse this buffer for subsequent batches on the same cursor.
+            if end + width.to_u64() > bytes.len() { bytes.resize_u8(end + width.to_u64(), 0) }
+            used = end
             sqlite_check(st, bsqlite.c_bs_column_blob(st, c, mut bytes.slice_mut(start, end), mut needed))?
             if needed != end - start { fail sql.Error.Decode }
             vals[c] = (start << 32) | needed
         } else if kind == bsqlite.ABI_NULL { vals[c] = 0 }
         else { fail sql.Error.Decode }
     }
+    used
 }
 
-@inline
-priv fn sqlite_next(st: u64, width: u32, count: u32, mut cur: SqliteCursor, mut tags: [u8], mut vals: [u64], mut bytes: [u8], binds: [u8], eager: bool) -> u32 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    if !cur.overflow.is_empty() { cur.overflow.clear() }
+@inline(always)
+priv fn sqlite_next(st: u64, width: u32, count: u32, mut cur: SqliteCursor, mut tags: [u8], mut vals: [u64], mut buf: [u8], binds: [u8], eager: bool) -> u32 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let bytes = if cur.overflow.is_empty() { buf } else { cur.overflow.view_of_mut() }
     if cur.drain {
         let rows = 0u32
         let used = 0u32
@@ -382,7 +419,10 @@ priv fn sqlite_next(st: u64, width: u32, count: u32, mut cur: SqliteCursor, mut 
     }
     let applied = 0u32
     let batch = 0u64
-    let flags = if eager { SQLITE_STEP | SQLITE_EAGER_DONE } else { SQLITE_STEP }
+    // A packed :one has no separate bindings to reset. A previous clean
+    // DONE can therefore be reset here, under the same statement handle.
+    let flags = if eager && binds.len != 0 { SQLITE_RESET_FIRST | SQLITE_STEP | SQLITE_EAGER_DONE }
+        else if eager { SQLITE_STEP | SQLITE_EAGER_DONE } else { SQLITE_STEP }
     let rc = bsqlite.c_bs_bind_and_step_batch(st, flags, binds, (count << 16) | width, mut tags, mut vals, mut bytes, mut applied, mut batch)
     if rc == bsqlite.ABI_DONE { return 0 }
     if rc != bsqlite.ABI_ROW { fail sqlite_error(st, rc) }
@@ -392,16 +432,16 @@ priv fn sqlite_next(st: u64, width: u32, count: u32, mut cur: SqliteCursor, mut 
     if rows > count || cur.used > bytes.len { fail sql.Error.Internal }
     cur.drain = !cur.step_only
     if rows > 0 { return rows }
-    sqlite_large_row(st, width, mut tags, mut vals, mut cur.overflow)?
+    cur.used = sqlite_large_row(st, width, mut tags, mut vals, mut cur.overflow)?
     1
 }
 
-@inline
+@inline(always)
 priv fn sqlite_data(buf: [u8], cur: SqliteCursor) -> [u8] from { buf, cur } {
-    if cur.overflow.is_empty() { buf[0..cur.used] } else { cur.overflow.view_of() }
+    if cur.overflow.is_empty() { buf[0..cur.used] } else { cur.overflow.view_range(0, cur.used) }
 }
 
-@inline
+@inline(always)
 priv fn sqlite_part(raw: u64, bytes: [u8]) -> [u8] from { bytes } fails { sql.Error } {
     let start = raw >> 32
     let end = start + (raw & 0xffff_ffffu64)
@@ -409,14 +449,14 @@ priv fn sqlite_part(raw: u64, bytes: [u8]) -> [u8] from { bytes } fails { sql.Er
     bytes[start..end]
 }
 
-@inline
+@inline(always)
 priv fn sqlite_text(tag: u8, raw: u64, bytes: [u8]) -> str fails { sql.Error } {
     if tag != bsqlite.ABI_TEXT.to_u8() { fail sql.Error.Decode }
     let part = sqlite_part(raw, bytes)?
     std.bytes.to_str(part) catch { _ => { fail sql.Error.Decode } }
 }
 
-@inline
+@inline(always)
 priv fn sqlite_int(tag: u8, raw: u64) -> i64 fails { sql.Error } {
     if tag != bsqlite.ABI_INTEGER.to_u8() { fail sql.Error.Decode }
     raw.to_i64()
@@ -428,13 +468,15 @@ pub fn SqliteQueries.author_books(mut _q: SqliteQueries) -> Vec<AuthorBooksRow> 
     errdefer sqlite_recover(_st)
     let _tags: [u8; 768] = [0; 768]
     let _vals: [u64; 768] = [0; 768]
-    let _buf: [u8; 8192] = [0; 8192]
+    if _q.packed_bytes.is_empty() { _q.packed_bytes.resize_u8(8192, 0) }
+    let _buf = _q.packed_bytes.view_of_mut()
     let _cursor = SqliteCursor {}
-    let _out: Vec<AuthorBooksRow> = Vec.with_capacity(32)
+    let _out: Vec<AuthorBooksRow> = []
     loop {
         let _take = 128u32
         let _rows = sqlite_next(_st, 6, _take, mut _cursor, mut _tags, mut _vals, mut _buf, [], false)?
         if _rows == 0 { break }
+        if _out.is_empty() { _out.reserve(if _q.lengths[0] == 0 { 32u64 } else { std.num.max(8u64, _q.lengths[0]) }) }
         let _bytes = sqlite_data(_buf, _cursor)
         for _row in 0.._rows.to_u64() {
             let _base = _row * 6
@@ -452,6 +494,7 @@ pub fn SqliteQueries.author_books(mut _q: SqliteQueries) -> Vec<AuthorBooksRow> 
             })
         }
     }
+    _q.lengths[0] = std.num.min(_out.len(), 65536u64 / std.num.max(1u64, std.mem.size_of<AuthorBooksRow>()))
     sqlite_check(_st, bsqlite.c_bs_reset(_st))?
     _out
 }
@@ -548,7 +591,7 @@ pub fn SqliteQueries.delete_books(mut _q: SqliteQueries, author_id: i64) -> Exec
 pub fn SqliteQueries.get_author(mut _q: SqliteQueries, id: i64) -> Author needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
     let _st = sqlite_prepare(mut _q, 6, GET_AUTHOR_SQL, 1, 3)?
     errdefer sqlite_recover(_st)
-    // Slot 1, INTEGER, eight bytes, followed by its signed value.
+    // Each header encodes eight bytes, INTEGER, and the one-based bind index.
     let _binds: [u8; 16] = [0; 16]
     std.bytes.store_u64_le_slice(mut _binds, 0, 0x0000_0008_0001_0001u64)
     std.bytes.store_u64_le_slice(mut _binds, 8, id.to_u64())
@@ -566,7 +609,7 @@ pub fn SqliteQueries.get_author(mut _q: SqliteQueries, id: i64) -> Author needs 
         bio: if _tags[_base + 2] == bsqlite.ABI_NULL.to_u8() { .None } else { .Some(sqlite_text(_tags[_base + 2], _vals[_base + 2], _bytes)?) },
     }
     if !_cursor.done { sqlite_finish(_st)? }
-    sqlite_check(_st, bsqlite.c_bs_reset(_st))?
+    if !_cursor.done { sqlite_check(_st, bsqlite.c_bs_reset(_st))? }
     _out
 }
 
@@ -576,13 +619,15 @@ pub fn SqliteQueries.list_authors(mut _q: SqliteQueries) -> Vec<Author> needs { 
     errdefer sqlite_recover(_st)
     let _tags: [u8; 384] = [0; 384]
     let _vals: [u64; 384] = [0; 384]
-    let _buf: [u8; 8192] = [0; 8192]
+    if _q.packed_bytes.is_empty() { _q.packed_bytes.resize_u8(8192, 0) }
+    let _buf = _q.packed_bytes.view_of_mut()
     let _cursor = SqliteCursor {}
-    let _out: Vec<Author> = Vec.with_capacity(32)
+    let _out: Vec<Author> = []
     loop {
         let _take = 128u32
         let _rows = sqlite_next(_st, 3, _take, mut _cursor, mut _tags, mut _vals, mut _buf, [], false)?
         if _rows == 0 { break }
+        if _out.is_empty() { _out.reserve(if _q.lengths[1] == 0 { 32u64 } else { std.num.max(8u64, _q.lengths[1]) }) }
         let _bytes = sqlite_data(_buf, _cursor)
         for _row in 0.._rows.to_u64() {
             let _base = _row * 3
@@ -593,29 +638,26 @@ pub fn SqliteQueries.list_authors(mut _q: SqliteQueries) -> Vec<Author> needs { 
             })
         }
     }
+    _q.lengths[1] = std.num.min(_out.len(), 65536u64 / std.num.max(1u64, std.mem.size_of<Author>()))
     sqlite_check(_st, bsqlite.c_bs_reset(_st))?
     _out
 }
 
 /// query.sql · ListByIDs :many
 pub fn SqliteQueries.list_by_ids(mut _q: SqliteQueries, ids: Vec<i64>) -> Vec<Author> needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
-    let _st = if _q.statements[8] != 0 && _q.lengths[0] == ids.len() {
+    let _st = if _q.statements[8] != 0 && _q.lengths[2] == ids.len() {
         _q.statements[8]
     } else {
         let _count = ids.len()
         if _count > sql.Dialect.Sqlite.caps().max_bind_params { fail sql.Error.Usage }
         let _old = std.mem.replace(mut _q.statements[8], 0u64)
         if _old != 0 { sqlite_check(_q.handle, bsqlite.c_bs_finalize(_old))? }
-        let _sql = ""
+        let _sql = std.text.with_capacity(65 + 3 * _count)
         _sql.push(r#"SELECT id, name, bio FROM authors WHERE id IN ("#)
-        if ids.is_empty() { _sql.push("NULL") }
-        for _i in 0..ids.len() {
-            if _i != 0 { _sql.push(", ") }
-            _sql.push("?")
-        }
+        _sqlc_slice(mut _sql, ids.len())
         _sql.push(r#") ORDER BY id"#)
         let _fresh = sqlite_prepare(mut _q, 8, _sql, _count.to_u32(), 3)?
-        _q.lengths[0] = ids.len()
+        _q.lengths[2] = ids.len()
         _fresh
     }
     errdefer sqlite_recover(_st)
@@ -626,13 +668,15 @@ pub fn SqliteQueries.list_by_ids(mut _q: SqliteQueries, ids: Vec<i64>) -> Vec<Au
     }
     let _tags: [u8; 384] = [0; 384]
     let _vals: [u64; 384] = [0; 384]
-    let _buf: [u8; 8192] = [0; 8192]
+    if _q.packed_bytes.is_empty() { _q.packed_bytes.resize_u8(8192, 0) }
+    let _buf = _q.packed_bytes.view_of_mut()
     let _cursor = SqliteCursor {}
-    let _out: Vec<Author> = Vec.with_capacity(32)
+    let _out: Vec<Author> = []
     loop {
         let _take = 128u32
         let _rows = sqlite_next(_st, 3, _take, mut _cursor, mut _tags, mut _vals, mut _buf, [], false)?
         if _rows == 0 { break }
+        if _out.is_empty() { _out.reserve(if _q.lengths[3] == 0 { 32u64 } else { std.num.max(8u64, _q.lengths[3]) }) }
         let _bytes = sqlite_data(_buf, _cursor)
         for _row in 0.._rows.to_u64() {
             let _base = _row * 3
@@ -643,6 +687,7 @@ pub fn SqliteQueries.list_by_ids(mut _q: SqliteQueries, ids: Vec<i64>) -> Vec<Au
             })
         }
     }
+    _q.lengths[3] = std.num.min(_out.len(), 65536u64 / std.num.max(1u64, std.mem.size_of<Author>()))
     sqlite_check(_st, bsqlite.c_bs_reset(_st))?
     sqlite_check(_st, bsqlite.c_bs_clear_bindings(_st))?
     _out
@@ -655,19 +700,22 @@ pub fn SqliteQueries.titles(mut _q: SqliteQueries, author_id: i64) -> Vec<str> n
     sqlite_check(_st, bsqlite.c_bs_bind_int64(_st, 1, author_id))?
     let _tags: [u8; 128] = [0; 128]
     let _vals: [u64; 128] = [0; 128]
-    let _buf: [u8; 8192] = [0; 8192]
+    if _q.packed_bytes.is_empty() { _q.packed_bytes.resize_u8(8192, 0) }
+    let _buf = _q.packed_bytes.view_of_mut()
     let _cursor = SqliteCursor {}
-    let _out: Vec<str> = Vec.with_capacity(32)
+    let _out: Vec<str> = []
     loop {
         let _take = 128u32
         let _rows = sqlite_next(_st, 1, _take, mut _cursor, mut _tags, mut _vals, mut _buf, [], false)?
         if _rows == 0 { break }
+        if _out.is_empty() { _out.reserve(if _q.lengths[4] == 0 { 32u64 } else { std.num.max(8u64, _q.lengths[4]) }) }
         let _bytes = sqlite_data(_buf, _cursor)
         for _row in 0.._rows.to_u64() {
             let _base = _row * 1
             _out.push(sqlite_text(_tags[_base], _vals[_base], _bytes)?)
         }
     }
+    _q.lengths[4] = std.num.min(_out.len(), 65536u64 / std.num.max(1u64, std.mem.size_of<str>()))
     sqlite_check(_st, bsqlite.c_bs_reset(_st))?
     _out
 }

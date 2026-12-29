@@ -1,0 +1,107 @@
+namespace session_tests
+
+// All results come from generated SQLite sessions on a seeded in-memory
+// database. Size counts rows, except for Text and Blob where it counts bytes.
+@derive(Copy, Eq, Show)
+priv enum Work { BoundPage, Projection, Wide, Blobs, Text, Blob, Copy }
+
+priv const ROWS: u64 = 512
+priv const SPILL: u64 = 16_384
+
+priv fn seed(mut q: db.SqliteQueries) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    let blob = std.text.repeat("00ff", 128)
+    let script = "BEGIN IMMEDIATE;"
+    for i in 1..=ROWS {
+        let bio = if i % 4 == 0 { "NULL" } else { "'A longer biography for author $i, stored out of line.'" }
+        script.push("INSERT INTO counters(id, score) VALUES ($i, ${i*3});")
+        script.push("INSERT INTO samples VALUES ($i, ${i%2}, NULL, 1.25, NULL, X'$blob', X'00ff', 'Author $i', $bio, $i, NULL, $i);")
+    }
+    script.push("COMMIT;")
+    q.exec_script(script)?
+}
+
+priv fn measure(mut q: db.SqliteQueries, work: Work, size: u64, iters: u64)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let batch: Vec<str> = []
+    if work == .Copy {
+        for i in 0..size { batch.push("message $i") }
+    }
+    // Round zero warms the statement and buffers. Compare rounds 1 through 5.
+    let expected = 0u64
+    for round in 0..6u64 {
+        if work == .Copy { q.exec_script("BEGIN IMMEDIATE")? }
+        let total = 0u64
+        let allocs = std.perf.heap_allocs()
+        let bytes = std.perf.heap_bytes()
+        let start = std.perf.now_ns()
+        match work {
+            .BoundPage => for i in 0..iters {
+                let key = 1 + (i*37) % (ROWS+1-size)
+                let rows = q.bound_page(db.BoundPageParams { start_id: key.to_i64(), page_size: size.to_i64() })?
+                assert rows.len() == size
+                for r in rows { total += (r.id + r.score).to_u64() }
+            },
+            .Projection => for _ in 0..iters {
+                let rows = q.projection((ROWS+1-size).to_i64())?
+                assert rows.len() == size
+                for r in rows {
+                    total += r.id.to_u64() + r.label.len()
+                    if r.maybe_label is .Some(s) { total += s.len() }
+                }
+            },
+            .Wide => for _ in 0..iters {
+                let rows = q.all_samples()?
+                assert rows.len() == size
+                for r in rows { total += (r.id + r.amount).to_u64() + r.payload.len() + r.label.len() }
+            },
+            .Blobs => for _ in 0..iters {
+                let rows = q.blobs()?
+                assert rows.len() == size
+                for b in rows { total += b.len() + b[1].to_u64() }
+            },
+            .Text => for _ in 0..iters {
+                let text = q.read_text(1)?
+                total += text.len() + text.byte(size-1).to_u64()
+            },
+            .Blob => for _ in 0..iters {
+                let blob = q.read_blob(1)?
+                total += blob.len() + blob[size-1].to_u64()
+            },
+            .Copy => for _ in 0..iters { total += q.insert_messages(batch)?.to_u64() },
+        }
+        let checksum = total.black_box()
+        let elapsed = std.perf.now_ns() - start
+        let allocations = std.perf.heap_allocs() - allocs
+        let used = std.perf.heap_bytes() - bytes
+        if work == .Copy {
+            let saved = q.read_messages()?
+            assert saved.len() == size*iters && saved.len() == checksum
+            for i in 0..saved.len() { assert saved[i] == batch[i % size] }
+            q.exec_script("ROLLBACK")?
+        }
+        if round == 0 { expected = checksum }
+        assert checksum != 0 && checksum == expected
+        std.sys.Stdio.write_out("$work,$size,$round,$iters,$elapsed,$allocations,$used,$checksum\n")?
+    }
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
+    let q = db.SqliteQueries.open(":memory:")?
+    defer { assert db.SqliteQueries.close(move q) }
+    q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+    seed(mut q)?
+    std.sys.Stdio.write_out("work,size,round,iterations,elapsed_ns,allocations,bytes,checksum\n")?
+    for size in [32u64, 257] { measure(mut q, .BoundPage, size, 720_000 / size)? }
+    measure(mut q, .Projection, 1, 40_000)?
+    measure(mut q, .Projection, ROWS, 800)?
+    measure(mut q, .Wide, ROWS, 320)?
+    measure(mut q, .Blobs, ROWS, 800)?
+    let text = std.text.repeat("🌐", SPILL / 4)
+    let hex = std.text.repeat("ff", SPILL)
+    q.exec_script("UPDATE samples SET payload = X'$hex' WHERE id = 1; INSERT INTO messages VALUES (1, '$text');")?
+    assert q.read_text(1)? == text && q.read_blob(1)? == Vec.filled(SPILL, 0xffu8)
+    measure(mut q, .Text, SPILL, 20_000)?
+    measure(mut q, .Blob, SPILL, 20_000)?
+    q.exec_script("DELETE FROM messages")?
+    for size in [1u64, 32, 257] { measure(mut q, .Copy, size, 60_000 / size)? }
+}

@@ -1,0 +1,30 @@
+namespace dialects
+
+test "PostgreSQL array codecs handle a mix of bare, quoted and escaped elements" {
+    let labels: Vec<str> = ["one", "a,b", "quoted\"text", "日本語", "", "NULL", "longer than a short string, \\escaped!"]
+    let wire = r#"{one,"a,b","quoted\"text",日本語,"","NULL","longer than a short string, \\escaped!"}"#
+    provide { sql.Recorder(.Postgres) } {
+        sql.RecorderCtrl.push_rows(array_rows(wire, r#"{1,"2",-3,\4}"#))
+        let row = pg.create_ticket(pg.CreateTicketParams {
+            status: .Open, labels: labels.clone(), watchers: .Some([1, 2, -3, 4]),
+        })?
+        assert row.labels == labels && row.watchers == .Some([1i64, 2, -3, 4])
+        let .Returning { params, .. } = sql.RecorderCtrl.calls()[0] else { fail sql.Error.Usage }
+        assert params[1] == sql.text(r#"{"one","a,b","quoted\"text","日本語","","NULL","longer than a short string, \\escaped!"}"#)
+        assert params[2] == sql.text("{1,2,-3,4}")
+    }
+}
+
+test "PostgreSQL numeric arrays reject empty elements and grow past the sampled prefix" {
+    provide { sql.Recorder(.Postgres) } {
+        for invalid in ["{,}", "{,2}", "{1,,2}", "{1,}", r#"{1,"",3}"#] {
+            sql.RecorderCtrl.push_rows(array_rows("{}", invalid))
+            assert (try pg.list_tickets([4])) is .Err(.Decode)
+        }
+        let prefix = std.text.repeat("12,", 512)
+        sql.RecorderCtrl.push_rows(array_rows("{}", "{${prefix}-1}"))
+        let rows = pg.list_tickets([4])?
+        let .Some(ids) = rows[0].watchers else { fail sql.Error.Decode }
+        assert ids.len() == 513 && ids[511] == 12 && ids[512] == -1
+    }
+}

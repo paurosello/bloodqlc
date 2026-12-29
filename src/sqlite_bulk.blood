@@ -18,18 +18,17 @@ priv fn sqlite_slice_prepare(mut session: SessionEmitter, q: Query, cols: u64, a
     }
     let slots: Vec<u64> = []
     let size: Vec<str> = []
-    let build = "        let _sql = \"\"\n"
+    let build = ""
     let pos = 0u64
     for i in 0..ts.len() {
-        let .Some(idx) = plan.slots.lookup(i) else { continue }
+        let .Some(idx) = bind_slot(plan, i) else { continue }
         if idx >= args.len() { fail problem("invalid SQLite parameter slot") }
         slots.push(idx)
         build.push("        _sql.push(${literal(q.sql[pos..ts[i].start])})\n")
         if q.params[idx].slice {
             let arg = args[idx]
             size.push("$arg.len()")
-            build.push("        if $arg.is_empty() { _sql.push(\"NULL\") }\n")
-            build.push("        for _i in 0..$arg.len() {\n            if _i != 0 { _sql.push(\", \") }\n            _sql.push(\"?\")\n        }\n")
+            build.push("        _sqlc_slice(mut _sql, $arg.len())\n")
         } else {
             size.push("1u64")
             build.push("        _sql.push(\"?\")\n")
@@ -42,6 +41,7 @@ priv fn sqlite_slice_prepare(mut session: SessionEmitter, q: Query, cols: u64, a
     session.code.push("        if _count > sql.Dialect.Sqlite.caps().max_bind_params { fail sql.Error.Usage }\n")
     session.code.push("        let _old = std.mem.replace(mut _q.statements[$slot], 0u64)\n")
     session.code.push("        if _old != 0 { sqlite_check(_q.handle, bsqlite.c_bs_finalize(_old))? }\n")
+    session.code.push("        let _sql = std.text.with_capacity(${q.sql.len() + 3 * slots.len()} + 3 * _count)\n")
     session.code.push(build)
     session.code.push("        let _fresh = sqlite_prepare(mut _q, $slot, _sql, _count.to_u32(), $cols)?\n")
     session.code.push(save)

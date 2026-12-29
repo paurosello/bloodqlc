@@ -1,27 +1,38 @@
 namespace bloodqlc
 
-priv fn sql_ident(name: str, engine: str) -> str {
-    if valid_ident(name) && lower(name) == name && !clause(name) && !among(name, ["table", "user", "primary", "key", "index", "constraint", "references", "check", "default", "unique"]) {
-        return name.clone()
+priv fn push_sql_ident(mut out: str, name: str, engine: str) {
+    if valid_ident(name, true) && !clause(name) && !(name is "table" | "user" | "primary" | "key" | "index" | "constraint" | "references" | "check" | "default" | "unique") {
+        out.push(name)
+        return
     }
     let quote = if engine == "mysql" { "`" } else { "\"" }
-    "$quote${name.replace(quote, "$quote$quote")}$quote"
+    out.push(quote)
+    out.push(name.replace(quote, "$quote$quote"))
+    out.push(quote)
 }
 
 priv fn wildcard(db: Catalog, scope: Scope, ts: Vec<Token>, part: Span, mut fields: Vec<Column>, mut plan: Plan) fails { Diagnostic } {
     let first = ts[part.start]
     let embed = first.macro_name == "embed"
     let prefix = if embed || part.end > part.start+1 { first.value.clone() } else { "" }
-    let names: Vec<str> = []
+    let names = ""
     for r in scope.relations {
         if !prefix.is_empty() && !matches_table(r, prefix) { continue }
-        let qualified = if scope.relations.len() > 1 || !prefix.is_empty() { "${sql_ident(r.alias, db.engine)}." } else { "" }
-        if embed {
-            fields.push(Column { name: r.alias.clone(), typ: "embed", table: r.table.name.clone(), nullable: r.outer })
+        let table = relation_table(r)
+        let qualified = ""
+        if scope.relations.len() > 1 || !prefix.is_empty() {
+            push_sql_ident(mut qualified, r.alias, db.engine)
+            qualified.push(".")
         }
-        for col in r.table.columns {
+        if embed {
+            fields.push(Column { name: r.alias.clone(), typ: "embed", table: table.name.clone(), nullable: r.outer })
+        } else { fields.reserve(table.columns.len()) }
+        if table.columns.len() >= 4 { std.text.reserve(mut names, table.columns.len() * (qualified.len()+10)) }
+        for col in table.columns {
             if prefix.is_empty() && scope.merged.contains(col.name) && r.alias != scope.relations[0].alias { continue }
-            names.push("$qualified${sql_ident(col.name, db.engine)}")
+            if !names.is_empty() { names.push(", ") }
+            names.push(qualified)
+            push_sql_ident(mut names, col.name, db.engine)
             if !embed {
                 let field = col.clone()
                 field.nullable = field.nullable || r.outer
@@ -30,7 +41,7 @@ priv fn wildcard(db: Catalog, scope: Scope, ts: Vec<Token>, part: Span, mut fiel
         }
     }
     if names.is_empty() { fail problem("cannot expand wildcard for '$prefix'") }
-    plan.edits.push(Edit { start: first.start, end: ts[part.end-1].end, text: std.text.join(names, ", ") })
+    plan.edits.push(Edit { start: first.start, end: ts[part.end-1].end, text: move names })
 }
 
 priv fn literal_col(typ: str, name: str) -> Column {
@@ -39,8 +50,14 @@ priv fn literal_col(typ: str, name: str) -> Column {
 
 priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Plan) -> Column fails { Diagnostic } {
     if start >= end { fail problem("missing expression") }
-    let head = at(ts, start)
     let last = end - 1
+    if last == start && identifier(ts[start]) && !is_constant(at(ts, start)) {
+        return column_at(scope, ts, start)?
+    }
+    if (last == start+2 || last == start+4) && at(ts, last-1) == "." && identifier(ts[last]) {
+        return column_at(scope, ts, last)?
+    }
+    let head = at(ts, start).to_owned()
     if head == "(" && close_at(ts, start) == last {
         if scope.nested.get_view(start) is .Some(fields) {
             if fields.len() != 1 { fail problem("scalar subquery must return one column") }
@@ -57,7 +74,7 @@ priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Pla
             return literal_col(if head.contains(".") { "double" } else { "int" }, "")
         }
         if ts[start].kind == .Bind {
-            let idx = plan.slots.get(start) ?? plan.params.len()
+            let idx = bind_slot(plan, start) ?? plan.params.len()
             if idx >= plan.params.len() { fail problem("unbound parameter") }
             return plan.params[idx].clone()
         }
@@ -65,9 +82,6 @@ priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Pla
         if head == "true" || head == "false" { return literal_col("bool", "") }
         if is_constant(head) { return literal_col("timestamp", head) }
         return column_at(scope, ts, start)?
-    }
-    if (last == start+2 || last == start+4) && at(ts, last-1) == "." && identifier(ts[last]) {
-        return column_at(scope, ts, last)?
     }
     let cast = seek(ts, start, end, ["::"])
     if cast < end {
@@ -99,8 +113,8 @@ priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Pla
         if op+1 == end { fail problem("missing right operand") }
         let v = at(ts, op)
         if op == start && (v == "+" || v == "-") { return expression(scope, ts, start+1, end, plan)? }
-        if among(v, ["||", "->>", "->"]) { return literal_col("text", "") }
-        if !among(v, ["+", "-", "*", "/", "%"]) { return literal_col("bool", "") }
+        if v is "||" | "->>" | "->" { return literal_col("text", "") }
+        if !(v is "+" | "-" | "*" | "/" | "%") { return literal_col("bool", "") }
         let c = expression(scope, ts, start, op, plan)?
         c.name = ""
         c.table = ""
@@ -108,22 +122,22 @@ priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Pla
     }
     if at(ts, start+1) == "(" {
         let stop = close_at(ts, start+1)
-        if among(head, ["count", "row_number", "rank", "dense_rank", "length", "char_length", "last_insert_rowid", "changes"]) { return literal_col("bigint", head) }
-        if among(head, ["now", "datetime", "date", "time", "current_timestamp"]) { return literal_col("timestamp", head) }
-        if among(head, ["exists", "bool_and", "bool_or"]) { return literal_col("bool", head) }
-        if among(head, ["avg", "round", "random", "sqrt"]) { return literal_col("double", head) }
-        if among(head, ["lower", "upper", "concat", "concat_ws", "trim", "ltrim", "rtrim", "substr", "substring", "replace", "printf", "strftime", "group_concat", "string_agg", "hex", "json_extract"]) {
+        if head is "count" | "row_number" | "rank" | "dense_rank" | "length" | "char_length" | "last_insert_rowid" | "changes" { return literal_col("bigint", head) }
+        if head is "now" | "datetime" | "date" | "time" | "current_timestamp" { return literal_col("timestamp", head) }
+        if head is "exists" | "bool_and" | "bool_or" { return literal_col("bool", head) }
+        if head is "avg" | "round" | "random" | "sqrt" { return literal_col("double", head) }
+        if head is "lower" | "upper" | "concat" | "concat_ws" | "trim" | "ltrim" | "rtrim" | "substr" | "substring" | "replace" | "printf" | "strftime" | "group_concat" | "string_agg" | "hex" | "json_extract" {
             return literal_col("text", head)
         }
-        if among(head, ["sum", "min", "max", "coalesce", "ifnull", "nullif", "abs", "greatest", "least"]) {
+        if head is "sum" | "min" | "max" | "coalesce" | "ifnull" | "nullif" | "abs" | "greatest" | "least" {
             let arg = start+2
             if at(ts, arg) == "distinct" { arg += 1 }
             let arg_end = seek(ts, arg, stop, [","])
             let c = expression(scope, ts, arg, arg_end, plan)?
             c.table = ""
             c.name = head.clone()
-            if head == "sum" && among(c.typ, ["int", "integer", "int4", "smallint"]) { c.typ = "bigint" }
-            if among(head, ["min", "max", "sum", "nullif"]) { c.nullable = true }
+            if head == "sum" && c.typ is "int" | "integer" | "int4" | "smallint" { c.typ = "bigint" }
+            if head is "min" | "max" | "sum" | "nullif" { c.nullable = true }
             if head == "coalesce" || head == "ifnull" {
                 if arg_end < stop {
                     let fallback = expression(scope, ts, arg_end+1, stop, plan)?
@@ -141,9 +155,11 @@ priv fn expression(scope: Scope, ts: Vec<Token>, start: u64, end: u64, plan: Pla
 priv fn project(db: Catalog, scope: Scope, ts: Vec<Token>, begin: u64, end: u64, mut plan: Plan) -> Vec<Column> fails { Diagnostic } {
     let fields: Vec<Column> = []
     let pos = begin
-    if among(at(ts, pos), ["distinct", "all"]) { pos += 1 }
+    if at(ts, pos) is "distinct" | "all" { pos += 1 }
     if at(ts, pos) == "on" && at(ts, pos+1) == "(" { pos = close_at(ts, pos+1) + 1 }
-    for part in comma_parts(ts, pos, end)? {
+    let parts = comma_parts(ts, pos, end)?
+    fields.reserve(parts.len())
+    for part in parts {
         let i = part.start
         let last = part.end-1
         if ts[i].macro_name == "embed" || (at(ts, last) == "*" && (last == i || at(ts, last-1) == ".")) {
@@ -160,9 +176,12 @@ priv fn project(db: Catalog, scope: Scope, ts: Vec<Token>, begin: u64, end: u64,
             alias = ts[last].value.clone()
             stop = last
         }
-        validate_refs(scope, ts, i, stop, [])?
+        // expression already resolves the entire reference for simple
+        // projections. Only compound expressions need a separate walk.
+        let direct = stop == i+1 || (stop == i+3 && identifier(ts[i]) && at(ts, i+1) == "." && identifier(ts[i+2]))
+        if !direct { validate_refs(scope, ts, i, stop, [])? }
         let col = expression(scope, ts, i, stop, plan)?
-        if !alias.is_empty() { col.name = alias.clone() }
+        if !alias.is_empty() { col.name = move alias }
         if col.name.is_empty() { col.name = "column_${fields.len()+1}" }
         fields.push(move col)
     }
@@ -172,8 +191,8 @@ priv fn project(db: Catalog, scope: Scope, ts: Vec<Token>, begin: u64, end: u64,
 
 test "project expressions and wildcards" {
     let db = Catalog { engine: "sqlite" }
-    let scope = Scope { verb: "select", relations: [
-        Relation { alias: "t", outer: false, table: Table { name: "test", columns: [literal_col("int", "id")] } }
+    let scope = Scope { verb: "select", parents: [], relations: [
+        Relation { alias: "t", outer: false, local: Table { name: "test", columns: [literal_col("int", "id")] } }
     ] }
     let sql = "t.*, count(*) as total, coalesce(t.id, 0) as n"
     let ts = lex(sql, db.engine)?
@@ -181,5 +200,5 @@ test "project expressions and wildcards" {
     let fields = project(db, scope, ts, 0, ts.len(), mut plan)?
     assert fields[1].typ == "bigint"
     assert fields[2].name == "n"
-    assert expand(sql, plan)?.starts_with("t.id,")
+    assert expand(sql, mut plan)?.starts_with("t.id,")
 }

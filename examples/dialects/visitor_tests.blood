@@ -1,0 +1,38 @@
+namespace dialects
+
+test "PostgreSQL visitor moves decoded rows and skips later invalid arrays on early exit" {
+    provide { sql.Recorder(.Postgres) } {
+        let rows = ticket_rows()
+        rows.items[1].vals[2] = sql.text("{oops,}")
+        sql.RecorderCtrl.push_rows(rows)
+        let seen: Vec<pg.Ticket> = []
+        let n = pg.visit_list_tickets([4, 5]) { move ticket =>
+            seen.push(move ticket)
+            false
+        }?
+        assert n == 1 && seen.len() == 1
+        assert seen[0].id == 4 && seen[0].labels[3] == "ü\\a"
+        sql.RecorderCtrl.push_rows(rows)
+        let result = try pg.visit_list_tickets([4, 5]) { move ticket => ticket.id > 0 }
+        assert result is .Err(.Decode)
+    }
+}
+
+test "MySQL visitor preserves slice bindings and checks each visited row" {
+    provide { sql.Recorder(.Mysql) } {
+        let prices: Vec<str> = []
+        sql.RecorderCtrl.push_rows(sql.Rows { columns: ["price"], items: [
+            sql.Record { vals: [sql.text("32.49")] }, sql.Record { vals: [sql.text("17.00")] },
+        ] })
+        let n = mysql.visit_get_prices([1, 2]) { move price =>
+            prices.push(move price)
+            true
+        }?
+        assert n == 2 && prices == ["32.49", "17.00"]
+        let calls = sql.RecorderCtrl.calls()
+        let .Query { sql: statement, params } = calls[0] else { fail sql.Error.Usage }
+        assert statement.contains("IN (?, ?)") && params == [sql.int(1), sql.int(2)]
+        let empty = mysql.visit_get_prices([]) { move price => !price.is_empty() }?
+        assert empty == 0
+    }
+}

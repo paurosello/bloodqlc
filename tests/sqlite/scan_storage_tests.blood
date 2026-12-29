@@ -1,0 +1,33 @@
+namespace session_tests
+
+test "SQLite scans own their values across different projections, visitor stops and decode errors" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let text = std.text.repeat("東京", 1300)
+        let values: Vec<str> = [text.clone(), "", "short", std.text.repeat("☀", 3200)]
+        assert q.insert_messages(values)? == 4
+        let saved = q.read_messages()?
+        let p = input(7)
+        p.maybe_payload = .Some(Vec.filled(8000, 0xffu8))
+        let _ = q.put_sample(p)?
+        let blobs = q.blobs()?
+        assert blobs == [p.maybe_payload.clone()]
+        let visited: Vec<str> = []
+        let n = q.visit_read_messages { move body =>
+            visited.push(move body)
+            false
+        }?
+        assert n == 1 && visited == [text.clone()]
+        q.exec_script("UPDATE messages SET body = CAST(X'ff' AS TEXT) WHERE id = 2")?
+        assert (try q.read_messages()) is .Err(.Decode)
+        q.exec_script("DELETE FROM messages; DELETE FROM samples")?
+        assert q.blobs()?.is_empty()
+        assert q.insert_messages(["", "new"])? == 2
+        assert q.read_messages()? == ["", "new"]
+        assert saved == values
+        assert visited == [text.clone()]
+        assert blobs == [p.maybe_payload.clone()]
+    }
+}

@@ -1,0 +1,123 @@
+namespace dialects.probe
+
+// Isolate portable binding and decoding costs. No database or wire traffic.
+// Bind-only calls consume the SQL and parameters but return no rows. Ticket
+// includes cloning a driver-owned response. The default run_batch method
+// dispatches each import separately, exactly as with a minimal adapter.
+
+priv layer Probe(sample: sql.Rows, dialect: sql.Dialect): sql.Db {
+    fn dialect() -> sql.Dialect { dialect }
+
+    fn run(_tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        let _ = s.len().black_box()
+        if kind == .Exec {
+            let .Some(labels) = params[1].as_str() else { fail sql.Error.Usage }
+            return .Exec { changes: labels.len().to_i64() }
+        }
+        if s.starts_with("SELECT price") {
+            let _ = params.len().black_box()
+            if !params.is_empty() { let _ = (params[params.len()-1].as_i64() ?? 0).black_box() }
+        } else if params.len() == 1 {
+            let .Some(ids) = params[0].as_str() else { fail sql.Error.Usage }
+            let _ = ids.len().black_box()
+        } else {
+            return .Rows { rows: sample.clone() }
+        }
+        .Rows { rows: sql.Rows { columns: [], items: [] } }
+    }
+    fn exec_script(_s: str) {}
+    fn begin(_mode: sql.TxMode) -> u64 { 1 }
+    fn commit(_tx_id: u64) {}
+    fn rollback(_tx_id: u64) {}
+}
+
+@derive(Copy, Eq, Show)
+priv enum Work { Slice, Ids, Ticket, Import, Batch }
+
+priv fn measure(work: Work, size: u64) needs { std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let ids: Vec<i64> = []
+    let labels: Vec<str> = []
+    let text = "{"
+    let ints = "{"
+    for i in 0..size {
+        ids.push(i.to_i64())
+        if i > 0 { text.push(","); ints.push(",") }
+        std.text.push_i64(mut ints, i.to_i64())
+        let value = if i % 2 == 0 { r#"this is a large label with ü""# } else { "small,co" }
+        labels.push(value.clone())
+        text.push("\"")
+        text.push(value.replace("\\", "\\\\").replace("\"", "\\\""))
+        text.push("\"")
+    }
+    text.push("}")
+    ints.push("}")
+    let sample = sql.Rows {
+        columns: [],
+        items: [sql.Record { vals: [sql.int(1), sql.text("open"), sql.text(text), sql.text(ints)] }],
+    }
+    let imports: Vec<dialects.pg.ImportTicketsParams> = [dialects.pg.ImportTicketsParams { status: .Open, labels: labels.clone() }]
+    let batch = Vec.filled(size, dialects.pg.ImportTicketsParams { status: .Open, labels: ["short", "longer than 23 characters 1234"] })
+    let key = dialects.pg.GetTicketParams { id: 1, status: .Open }
+    let iters = 300_000u64 / (size + 1)
+    // Both bind-only workloads return empty rows. Check the full payload
+    // separately so their empty-result checksums cannot hide binding errors.
+    if work == .Slice {
+        provide { sql.Recorder(.Mysql) } {
+            assert dialects.mysql.get_prices(ids)?.is_empty()
+            let calls = sql.RecorderCtrl.calls()
+            assert calls.len() == 1
+            let .Query { sql: statement, params } = calls[0] else { fail sql.Error.Usage }
+            let placeholders = if size == 0 { "NULL" } else { std.text.join(Vec.filled(size, "?"), ", ") }
+            assert statement == "SELECT price FROM products WHERE id IN ($placeholders) ORDER BY id"
+            assert params.len() == size
+            for i in 0..size { assert params[i] == sql.int(ids[i]) }
+        }
+    } else if work == .Ids {
+        provide { sql.Recorder(.Postgres) } {
+            assert dialects.pg.list_tickets(ids)?.is_empty()
+            let calls = sql.RecorderCtrl.calls()
+            assert calls.len() == 1
+            let .Query { sql: statement, params } = calls[0] else { fail sql.Error.Usage }
+            assert statement == r"SELECT id, status, labels, watchers FROM tickets WHERE id = ANY($1::bigint[]) ORDER BY id"
+            assert params.len() == 1 && params[0] == sql.text(ints)
+        }
+    }
+    provide { Probe(sample, .Postgres) } {
+        let ticket = dialects.pg.get_ticket(key)?
+        assert ticket.labels == labels
+        assert ticket.watchers == .Some(ids.clone())
+        assert dialects.pg.import_tickets(imports)? == text.len().to_i64()
+    }
+    let engine = if work == Work.Slice { sql.Dialect.Mysql } else { sql.Dialect.Postgres }
+    provide { Probe(sample, engine) } {
+        // Round zero warms up the selected call. Compare rounds 1 through 5.
+        for round in 0..6u64 {
+            let total: u64 = 0
+            let bytes = std.perf.heap_bytes()
+            let allocs = std.perf.heap_allocs()
+            let start = std.perf.now_ns()
+            match work {
+                .Slice => for _ in 0..iters { total += dialects.mysql.get_prices(ids)?.len() },
+                .Ids => for _ in 0..iters { total += dialects.pg.list_tickets(ids)?.len() },
+                .Ticket => for _ in 0..iters { total += dialects.pg.get_ticket(key)?.labels.len() },
+                .Import => for _ in 0..iters { total += dialects.pg.import_tickets(imports)?.to_u64() },
+                .Batch => for _ in 0..iters { total += dialects.pg.import_tickets(batch)?.to_u64() },
+            }
+            let elapsed = std.perf.now_ns() - start
+            let allocations = std.perf.heap_allocs() - allocs
+            let used = std.perf.heap_bytes() - bytes
+            std.sys.Stdio.write_out("$work,$size,$round,$iters,$elapsed,$allocations,$used,$total\n")?
+        }
+    }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    let sizes: Vec<u64> = [0, 1, 4, 32, 512]
+    let cases: Vec<Work> = [.Slice, .Ids, .Ticket, .Import, .Batch]
+    std.sys.Stdio.write_out("work,size,round,iterations,elapsed_ns,allocations,bytes,checksum\n")?
+    for size in sizes {
+        for work in cases {
+            measure(work, size)?
+        }
+    }
+}

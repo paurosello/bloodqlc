@@ -43,3 +43,15 @@ document.querySelector('#copy').onclick = async function () {
   }
   setTimeout(() => (this.textContent = 'Copy'), 2000)
 }
+const filters = document.querySelector('.filters')
+const engines = filters.querySelectorAll('button')
+const measurements = document.querySelectorAll('#benchmarks tbody tr')
+engines.forEach((button, index) => {
+  button.onclick = () => {
+    engines.forEach((item) => item.setAttribute('aria-pressed', item === button))
+    measurements.forEach((row) => {
+      row.hidden = index !== 0 && row.dataset.engine !== button.textContent
+    })
+  }
+})
+filters.hidden = false

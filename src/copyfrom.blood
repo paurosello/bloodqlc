@@ -1,0 +1,115 @@
+namespace bloodqlc
+
+priv fn check_copyfrom_rows(rows: u64) fails { Diagnostic } {
+    if rows < 1 || rows > 1024 { fail problem("copyfrom_rows must be between 1 and 1024") }
+}
+
+/// Only group a plain INSERT whose sole VALUES tuple consists of binds.
+/// Never duplicate SQL expressions, conflict clauses, or additional tuples.
+/// The slot sequence may repeat or reorder PostgreSQL and SQLite positions.
+priv fn copy_tuple(q: Query, engine: str) -> Option<(str, Vec<u64>)> fails { Diagnostic } {
+    let ts = lex(q.sql, engine)?
+    if at(ts, 0) != "insert" || at(ts, 1) != "into" { return .None }
+    // The lexer drops comments. MySQL can execute their contents, so a
+    // reconstructed tuple is safe only when every token gap is whitespace.
+    for j in 1..ts.len() {
+        if !std.text.trim_view(q.sql[ts[j-1].end..ts[j].start]).is_empty() { return .None }
+    }
+    let (_, pos) = qualified(ts, 2)?
+    let i = pos
+    if at(ts, i) == "(" { i = close_at(ts, i)+1 }
+    if at(ts, i) != "values" || at(ts, i+1) != "(" || close_at(ts, i+1)+1 != ts.len() { return .None }
+    let plan = bind_slots(ts, engine)?
+    if plan.params.len() != q.params.len() { return .None }
+    let slots: Vec<u64> = []
+    for part in comma_parts(ts, i+2, ts.len()-1)? {
+        if part.end != part.start+1 { return .None }
+        let .Some(slot) = bind_slot(plan, part.start) else { return .None }
+        slots.push(slot+1)
+    }
+    if slots.is_empty() { return .None }
+    .Some((q.sql[0..ts[i+1].start].clone(), move slots))
+}
+
+priv fn copy_sql(engine: str, prefix: str, slots: Vec<u64>, width: u64, count: u64) -> str {
+    let sql = prefix.clone()
+    let marker = if engine == "postgresql" { r"$" } else { "?" }
+    for i in 0..count {
+        if i != 0 { sql.push(", ") }
+        sql.push("(")
+        for j in 0..slots.len() {
+            if j != 0 { sql.push(", ") }
+            sql.push(marker)
+            if engine != "mysql" { sql.push("${i*width + slots[j]}") }
+        }
+        sql.push(")")
+    }
+    sql
+}
+
+/// Emit a small set of static SQL shapes so the tail also reuses prepared
+/// statements. Both backends share SQL and slot order. No runtime formatting.
+priv fn emit_copyfrom(mut out: str, mut session: SessionEmitter, db: Catalog, o: Options, q: Query, args: Vec<str>, constant: str, doc: str) -> bool fails { Diagnostic } {
+    if o.crypt_sqlite { return false }
+    // Match sql.Dialect.caps().max_bind_params from the pinned adapters.
+    let limit = match db.engine {
+        "sqlite" => 32_766u64,
+        "postgresql" => 32_767u64,
+        _ => 65_535u64,
+    }
+    let width = q.params.len()
+    let size = std.num.min(o.copyfrom_rows, limit / width)
+    if size < 2 { return false }
+    let .Some((prefix, slots)) = copy_tuple(q, db.engine)? else { return false }
+    let name = safe_var(q.name)
+    let input = if width > 1 { "${pascal(q.name, o)}Params" } else { blood_type(db, q.params[0], o)? }
+    let direct = session_enabled(db.engine, o)
+    if direct && among(name, ["open", "close", "exec_script"]) { fail problem("query '$name' conflicts with a SqliteQueries method") }
+    out.push("\n// Rows, SQL, portable statement ID, session slot.\n")
+    out.push("priv fn _copy_$name(left: u64) -> (u64, str, u64, u64) {\n")
+    let n = size
+    let index = session.slots
+    while n > 1 {
+        let sql = copy_sql(db.engine, prefix, slots, width, n)
+        out.push("    if left >= $n { return ($n, ${literal(sql)}, ${fixed_id(o, sql)}, $index) }\n")
+        index += 1
+        n /= 2
+    }
+    out.push("    (1, $constant, ${statement_id(o, q)}, $index)\n}\n")
+    let signature = "$name(batch: Vec<$input>) -> i64"
+    let notice = "${doc}/// Groups up to $size inputs per INSERT. Use a transaction for atomicity.\n"
+    if o.portable || !direct {
+        out.push("${notice}pub fn $signature needs { sql.Db } fails { sql.Error } {\n")
+        out.push("    if batch.is_empty() { return 0 }\n    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len() / $size + 1)\n")
+        out.push("    let start = 0u64\n    while start < batch.len() {\n")
+        out.push("        let (n, text, id, _) = _copy_$name(batch.len()-start)\n")
+        out.push("        let bindings: Vec<sql.Val> = Vec.with_capacity(n * $width)\n        for arg in batch.view_of()[start..start+n] {\n")
+        for i in 0..width {
+            let v = if width == 1 { "arg" } else { args[i].clone() }
+            out.push("            bindings.push(${encode_cell(db, o, q.params[i], v)?})\n")
+        }
+        out.push("        }\n        ops.push(sql.BatchOp { kind: .Exec, sql: move text, params: move bindings, stmt_id: id })\n        start += n\n    }\n")
+        out.push("    let results = sql.Db.run_batch(.Auto, ops)?\n    if results.len() != ops.len() { fail sql.Error.Internal }\n")
+        out.push("    let total = 0i64\n    for result in move results {\n        let .Exec { changes } = result else { fail sql.Error.Internal }\n        total += changes\n    }\n    total\n}\n")
+    }
+    if direct {
+        session.slots = index+1
+        session.code.push("${notice}pub fn SqliteQueries.$name(mut _q: SqliteQueries, batch: Vec<$input>) -> i64 needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {\n")
+        session.code.push("    let total = 0i64\n    let start = 0u64\n    while start < batch.len() {\n")
+        session.code.push("        let (n, text, _, slot) = _copy_$name(batch.len()-start)\n")
+        session.code.push("        let _st = sqlite_prepare(mut _q, slot, text, (n * $width).to_u32(), 0)?\n        errdefer sqlite_recover(_st)\n")
+        session.code.push("        let _index = 1u32\n        for arg in batch.view_of()[start..start+n] {\n")
+        let row = SessionEmitter {}
+        for i in 0..width {
+            let v = if width == 1 { "arg" } else { args[i].clone() }
+            sqlite_bind_arg(mut row, blood_type(db, q.params[i], o)?, v, "_index")
+            row.code.push("    _index += 1\n")
+        }
+        session.bind = session.bind || row.bind
+        for line in row.code.lines() { session.code.push("        $line\n") }
+        session.code.push("        }\n        sqlite_finish(_st)?\n        sqlite_check(_st, bsqlite.c_bs_reset(_st))?\n")
+        session.code.push("        sqlite_check(_st, bsqlite.c_bs_clear_bindings(_st))?\n        let changes = 0i64\n")
+        session.code.push("        sqlite_check(_q.handle, bsqlite.c_bs_changes(_q.handle, mut changes))?\n        total += changes\n        start += n\n    }\n    total\n}\n")
+    }
+    true
+}

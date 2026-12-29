@@ -1,0 +1,62 @@
+namespace dialects
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error, std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    let schema = std.sys.Fs.read_text("pg_schema.sql")?
+    let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
+    defer pool.close()
+    provide { sql.pg.Pooled(pool) } {
+        sql.exec_script(schema)?
+        postgres_cases()?
+    }
+    std.sys.Stdio.write_out("PostgreSQL passed\n")?
+    let port = std.num.parse_u16(args[1]) ?? 0
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    login(fd)?
+    let products = std.sys.Fs.read_text("mysql_schema.sql")?
+    provide { Products(fd) } {
+        sql.exec_script(products)?
+        mysql_cases()?
+    }
+    std.sys.Stdio.write_out("MySQL passed\n")?
+}
+
+priv fn postgres_cases() needs { sql.Db } fails { sql.Error } {
+    let labels: Vec<str> = ["a,b", "\"x\"", "NULL", "ü\\a", ""]
+    let t = pg.create_ticket(pg.CreateTicketParams {
+        status: .InProgress, labels: labels.clone(), watchers: .Some([2, 3]),
+    })?
+    assert t.labels == labels && t.watchers == .Some([2, 3])
+    assert pg.get_ticket(pg.GetTicketParams { status: .InProgress, id: t.id })? == t
+    assert pg.import_tickets([
+        pg.ImportTicketsParams { status: .Open, labels: [] },
+        pg.ImportTicketsParams { status: .Closed, labels: ["second"] },
+    ])? == 2
+    assert pg.import_tickets([])? == 0
+    let rows = pg.list_tickets([3, 2, t.id, 2, 99])?
+    assert rows.len() == 3 && rows[0] == t
+    assert rows[1].labels.is_empty() && rows[1].watchers.is_none()
+    assert pg.list_tickets([])?.is_empty()
+    let batch = pg.get_tickets([3, t.id])?
+    assert batch.len() == 2 && batch[0] == rows[2] && batch[1] == t
+    assert pg.change_status([
+        pg.ChangeStatusParams { id: 2, status: .Closed },
+        pg.ChangeStatusParams { id: 99, status: .Open },
+    ])? == [1, 0]
+    let groups = pg.list_ids([.Open, .InProgress, .Closed])?
+    assert groups[0].is_empty() && groups[1] == [t.id]
+    assert groups[2].len() == 2 && groups[2].contains(2) && groups[2].contains(3)
+}
+
+priv fn mysql_cases() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("INSERT INTO products(description,price) VALUES ('one',32.49),('two',0.10),('three',777.00)")?
+    assert mysql.get_prices([3, 1, 2])? == ["32.49", "0.10", "777.00"]
+    assert mysql.get_prices([])?.is_empty()
+    assert mysql.get_prices([2, 2, 99])? == ["0.10"]
+    let name = "O'Brien ? ; ü"
+    assert mysql.rename_product(mysql.RenameProductParams { description: name.clone(), id: 3 })? == 1
+    assert mysql.rename_product(mysql.RenameProductParams { description: name.clone(), id: 99 })? == 0
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, "SELECT description FROM products WHERE id = ?", [sql.int(3)], 0)? else { fail sql.Error.Internal }
+    assert rows.items[0].vals[0] == sql.text(name)
+}

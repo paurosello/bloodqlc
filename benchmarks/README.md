@@ -1,8 +1,54 @@
-# Handwritten Blood SQL vs BloodQLC
+# BloodQLC benchmarks
 
 [AnomalyCo migrations](anomalyco/) · [Warm results and raw samples](session/) · [First execution and reuse](first/) · [Portable controls](portable/) · [Earlier baseline](results/) · [Upstream research](research.md)
 
-**Current results** are in the [before and after comparison](performance/README.md). SQLite generates only a direct session by default. The benchmark configurations explicitly enable portable output for controls. The following tables describe the archived runs.
+The [compiler comparison](compiler/README.md) covers 14 projects and three commands. The [generated query comparison](engines/README.md) includes SQLite sessions, isolated client costs and live PostgreSQL and MySQL. The [SQLite suite results](engines/sessions.csv) include first execution, reuse, and the original handwritten controls.
+
+## Reproduce all engines
+
+Start with a full Git clone, Blood 0.0.24, Clang 16 or newer, Python 3.9 or newer, and a POSIX shell. The compiler builds use the locked Blood packages. The first run may download them. There are no Python dependencies outside the standard library.
+
+```sh
+git clone https://github.com/paurosello/bloodqlc.git
+cd bloodqlc
+sh benchmarks/reproduce.sh
+```
+
+This short run builds the [baseline](https://github.com/paurosello/bloodqlc/commit/2019814) and the local checkout in separate directories. It runs two pairs per case, including SQLite file writes, PostgreSQL array codecs and MySQL binding. Use it to check the setup. The script prints a new output directory under `benchmarks/local` containing raw samples, version information and a summary. Use `--out PATH` for a new directory elsewhere.
+
+To repeat the full measurements, add a local Docker daemon with the images below. The SQLite application suites require curl and the system SQLite development files. The [fixture preparation](anomalyco/prepare.sh) verifies pinned upstream sources when they have not already been staged.
+
+```sh
+docker pull postgres:17-alpine
+docker pull mysql:8.4
+sh benchmarks/reproduce.sh --full --live --sessions
+```
+
+For the exact database images used on our arm64 host, set these variables and pull the named digests before running the script. Otherwise it uses the local image tags above.
+
+```sh
+export BLOODQLC_PG_IMAGE=postgres@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+export BLOODQLC_MYSQL_IMAGE=mysql@sha256:40cbe63f35f4ebcf8261d4bf3eceabce8a7d0043fef38b36315206a0c91a60ea
+docker pull "$BLOODQLC_PG_IMAGE"
+docker pull "$BLOODQLC_MYSQL_IMAGE"
+sh benchmarks/reproduce.sh --full --live --sessions
+```
+
+Use the switches independently. `--live` starts temporary databases on random loopback ports and removes them on exit. Use a trusted development machine, as the [test credentials](../tests/docker/README.md) are public. `--sessions` adds Authors, Crypt and TodoBackend. `--full` selects the published repetition counts. With all switches, allow two hours or more on a quiet machine. Reruns reproduce the workloads and analysis. Your processor, disk sync settings, container versions and server latency will affect the times.
+
+## Verify the published numbers offline
+
+The [raw samples](samples.zip) contain CSV data only. Recompute the three reports with Python and compare them byte for byte, without a compiler or database.
+
+```sh
+sh benchmarks/verify.sh
+```
+
+The [replay driver](sessions.py) validates route order and checksums, including independently calibrated batches. The [summarizer](summarize.py) reports median times and paired variation. Run `python3 benchmarks/publish.py` after updating the CSVs to refresh the front page and README. The Pages workflow checks both tables before deployment.
+
+## Archived SQLite comparisons
+
+The [earlier SQLite comparison](performance/README.md) and the tables below describe archived runs. SQLite generates only a direct session by default. The benchmark configurations explicitly enable portable output for controls.
 
 The [Crypt and TodoBackend study](anomalyco/README.md) measures real upstream functions and two BloodQLC ports. The session reached 2× on 6 of 20 file-backed workloads. It won all eight TodoBackend cases and lost five Crypt cases, including all four writes. The [file](anomalyco/file/) and [memory](anomalyco/memory/) reports include a control that keeps the upstream engine.
 

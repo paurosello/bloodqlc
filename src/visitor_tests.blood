@@ -1,0 +1,49 @@
+namespace bloodqlc
+
+test "visitor output defaults off, rejects collisions and excludes writes and batches" {
+    let source = Source { path: "schema.sql", text: "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL)" }
+    let input = Source { path: "q.sql", text: "-- name: Books :many\nSELECT * FROM books;" }
+    let clash = Source { path: "other.sql", text: "-- name: VisitBooks :one\nSELECT title FROM books WHERE id = sqlc.arg(id)" }
+    let enabled = Options { visitors: true, portable: true }
+    for engine in ["sqlite", "mysql", "postgresql"] {
+        let db = Schema.parse(engine, [source.clone()])?
+        assert !db.compile([input.clone()])?[1].content.contains("visit_books")
+        let code = db.compile([input.clone()], enabled)?[1].content
+        assert code.contains("pub fn visit_books(")
+        if engine == "sqlite" {
+            assert code.contains("pub fn SqliteQueries.visit_books(")
+            assert code.contains("SQLITE_SLOTS: u64 = 1")
+        }
+        let .Err(e) = try db.compile([input.clone(), clash.clone()], enabled) else { fail problem("expected a name conflict") }
+        assert e.message.contains("visit_books")
+    }
+    let other = Source { path: "q.sql", text: "-- name: Edit :many\nUPDATE books SET title = @title RETURNING *;\n-- name: Each :batchmany\nSELECT * FROM books WHERE id = @id;" }
+    let code = compile("postgresql", [source], [other], enabled)?[1].content
+    assert !code.contains("visit_edit(") && !code.contains("visit_each(")
+}
+
+test "cursor only removes a unique final i64 position" {
+    let db = fixture("sqlite")?
+    let s = "-- name: Page :many\nSELECT id FROM authors WHERE id >= ?1 ORDER BY id LIMIT "
+    let q = check_query(db, "${s}?2")?
+    let .Some(page) = cursor_limit(db, q)? else { fail problem("expected a bound page") }
+    assert page.literal.is_none() && page.prefix.ends_with("ORDER BY id")
+    let o = Options {}
+    o.db_types.insert("int", "u64")
+    assert cursor_limit(db, q, o)?.is_none()
+    q.params[1].nullable = true
+    assert cursor_limit(db, q)?.is_none()
+    let reversed = check_query(db, "-- name: Page :many\nSELECT id FROM authors WHERE id >= ?2 ORDER BY id LIMIT ?1")?
+    assert cursor_limit(db, reversed)?.is_none()
+}
+
+test "PostgreSQL modifying CTEs are writes even when the outer query is a select" {
+    let source = Source { path: "schema.sql", text: "CREATE TABLE scores(id BIGINT PRIMARY KEY, score BIGINT NOT NULL)" }
+    let db = Schema.parse("postgresql", [source])?
+    for op in ["UPDATE scores SET score = score + 1", "DELETE FROM scores"] {
+        let sql = "-- name: Change :many\nWITH changed AS ($op WHERE id = @id RETURNING id, score), results AS (SELECT * FROM changed) SELECT * FROM results"
+        let files = db.compile([Source { path: "q", text: sql.clone() }], Options { visitors: true })?
+        assert !files[1].content.contains("visit_change(")
+        assert files[1].content.contains("sql.Db.run(.Auto, .Returning,")
+    }
+}

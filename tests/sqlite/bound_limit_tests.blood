@@ -1,0 +1,50 @@
+namespace session_tests
+
+test "bound limits preserve negative, zero and varying page lengths with either execution mode" {
+    provide { std.sys.Host } {
+        for stream in [true, false] {
+            let q = db.SqliteQueries.open(":memory:", db.SqliteOptions { stream_limits: stream })?
+            defer { assert db.SqliteQueries.close(move q) }
+            q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+            q.exec_script("BEGIN IMMEDIATE")?
+            for i in 0..300u64 {
+                let key = i.to_i64() - 150
+                q.insert_counter(db.InsertCounterParams { id: key, score: -3 * key, adjustment: .None })?
+            }
+            q.exec_script("COMMIT")?
+            for n in [0i64, 1, 16, 128, 129, -1, 257, 3, 0, std.i64.MAX, -4] {
+                let size = if n < 0 { std.u64.MAX } else { n.to_u64() }
+                let results = q.bound_page(db.BoundPageParams { start_id: -112, page_size: n })?
+                assert results.len() == std.num.min(262u64, size)
+                for j in 0..results.len() {
+                    let id = j.to_i64() - 112
+                    assert results[j].id == id && results[j].score == -3 * id
+                }
+                let scores = q.first_scores(n)?
+                assert scores.len() == std.num.min(300u64, size)
+                for j in 0..scores.len() { assert scores[j] == (150 - j.to_i64()) * 3 }
+            }
+            assert q.reversed_binds(db.ReversedBindsParams { limit: 3, id: -8 })? == [-7i64, -6, -5]
+            assert q.bound_page(db.BoundPageParams { start_id: 150, page_size: 30 })?.is_empty()
+            q.exec_script("DELETE FROM counters")?
+            assert q.first_scores(10)?.is_empty()
+        }
+    }
+}
+
+test "a zero bound still reports schema errors after reusing both page shapes" {
+    provide { std.sys.Host } {
+        for stream in [true, false] {
+            let q = db.SqliteQueries.open(":memory:", db.SqliteOptions { stream_limits: stream })?
+            defer { assert db.SqliteQueries.close(move q) }
+            q.exec_script("CREATE TABLE counters(id INTEGER PRIMARY KEY, score INTEGER NOT NULL)")?
+            q.exec_script("INSERT INTO counters VALUES (1, 42)")?
+            assert q.first_scores(0)?.is_empty()
+            assert q.first_scores(1)? == [42i64]
+            q.exec_script("DROP TABLE counters")?
+            assert (try q.first_scores(0)).is_err()
+            let result = try q.visit_first_scores(0) { move value => value == 42 }
+            assert result.is_err()
+        }
+    }
+}

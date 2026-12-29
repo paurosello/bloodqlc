@@ -1,0 +1,121 @@
+namespace dialects
+
+// Test-only MySQL 8.4 client. One serial connection, short packets and one
+// non-null DECIMAL or VARCHAR result column, as used by the products fixture.
+priv fn read_exact(fd: std.os.Fd, size: u64) -> Vec<u8> needs { std.sys.Net } fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    while buf.len() < size {
+        let n = std.sys.Net.recv_upto(fd, mut buf, size - buf.len()) ?? 0
+        if n == 0 { fail sql.Error.Connection }
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+priv fn packet(fd: std.os.Fd) -> Vec<u8> needs { std.sys.Net, std.sys.Stdio } fails { sql.Error } {
+    let h = read_exact(fd, 4)?
+    if h[2] != 0 { fail sql.Error.Decode }
+    let p = read_exact(fd, h[0].to_u64() + 256 * h[1].to_u64())?
+    if p.is_empty() { fail sql.Error.Decode }
+    if p[0] == 255 {
+        if p.len() >= 9 { std.sys.Stdio.eprintln(std.text.from_utf8(p.slice(9, p.len())) ?? "MySQL error") }
+        fail sql.Error.Internal
+    }
+    move p
+}
+
+priv fn send_packet(fd: std.os.Fd, seq: u8, data: std.bytes.Bytes) needs { std.sys.Net } fails { sql.Error } {
+    let buf = std.bytes.Bytes.new()
+    buf.push_u24_le(data.len().to_u32())
+    buf.push_byte(seq)
+    buf.push_bytes(data.view_of())
+    try { std.sys.Net.send(fd, buf.view_of())? } catch { std.sys.IoError { .. } => fail sql.Error.Connection }
+}
+
+priv fn login(fd: std.os.Fd) needs { std.sys.Net, std.sys.Stdio } fails { sql.Error } {
+    if packet(fd)?[0] != 10 { fail sql.Error.Connection }
+    let b = std.bytes.Bytes.new()
+    // Protocol 4.1, connect with DB, secure connection and plugin auth.
+    b.push_u32_le(0x00088209)
+    b.push_u32_le(65536)
+    b.push_byte(45)
+    for _ in 0..23 { b.push_byte(0) }
+    b.push_str("fixture\0\0fixture\0caching_sha2_password\0")
+    send_packet(fd, 1, b)?
+    if packet(fd)?[0] != 0 { fail sql.Error.Connection }
+}
+
+priv fn metadata(fd: std.os.Fd, count: u64) needs { std.sys.Net, std.sys.Stdio } fails { sql.Error } {
+    if count == 0 { return }
+    for _ in 0..count { let _ = packet(fd)? }
+    if packet(fd)?[0] != 254 { fail sql.Error.Decode }
+}
+
+priv fn execute(fd: std.os.Fd, statement: str, params: [sql.Val], kind: sql.BatchKind) -> sql.BatchOut needs { std.sys.Net, std.sys.Stdio } fails { sql.Error } {
+    let prepare = std.bytes.Bytes.new()
+    prepare.push_byte(22) // COM_STMT_PREPARE
+    prepare.push_str(statement)
+    send_packet(fd, 0, prepare)?
+    let info = packet(fd)?
+    if info.len() < 12 || info[0] != 0 || info[6] != 0 || info[8] != 0 || info[7].to_u64() != params.len() || params.len() > 8 { fail sql.Error.Decode }
+    metadata(fd, params.len())?
+    metadata(fd, info[5].to_u64())?
+
+    let cmd = std.bytes.Bytes.new()
+    cmd.push_byte(23) // COM_STMT_EXECUTE
+    cmd.push_bytes(info.slice(1, 5))
+    cmd.push_byte(0)
+    cmd.push_u32_le(1)
+    if !params.is_empty() {
+        cmd.push_byte(0) // null bitmap
+        cmd.push_byte(1) // send parameter types
+        for v in params {
+            if v is .Int(_) { cmd.push_u16_le(8) } else { cmd.push_u16_le(253) }
+        }
+        for v in params {
+            match v {
+                .Int(n) => cmd.push_u64_le(n.to_u64()),
+                .Text(s) => {
+                    if s.len() >= 251 { fail sql.Error.Usage }
+                    cmd.push_byte(s.len().to_u8())
+                    cmd.push_str(s)
+                },
+                _ => fail sql.Error.Usage,
+            }
+        }
+    }
+    send_packet(fd, 0, cmd)?
+    let response = packet(fd)?
+    let result: sql.BatchOut = if kind == .Exec {
+        if response.len() < 2 || response[0] != 0 || response[1] >= 251 { fail sql.Error.Decode }
+        .Exec { changes: response[1].to_i64() }
+    } else {
+        if response[0] != 1 { fail sql.Error.Decode }
+        metadata(fd, 1)?
+        let items: Vec<sql.Record> = []
+        loop {
+            let row = packet(fd)?
+            if row[0] == 254 { break }
+            if row.len() < 3 || row[0] != 0 || row[1] != 0 || row[2].to_u64() + 3 != row.len() { fail sql.Error.Decode }
+            let value = try { std.text.from_utf8(row.slice(3, row.len()))? } catch { std.Malformed { .. } => fail sql.Error.Decode }
+            items.push(sql.Record { vals: [.Text(move value)] })
+        }
+        .Rows { rows: sql.Rows { columns: ["price"], items: move items } }
+    }
+    let close = std.bytes.Bytes.new()
+    close.push_byte(25) // COM_STMT_CLOSE
+    close.push_bytes(info.slice(1, 5))
+    send_packet(fd, 0, close)?
+    move result
+}
+
+priv layer Products(fd: std.os.Fd): sql.Db needs { std.sys.Net, std.sys.Stdio } {
+    fn dialect() -> sql.Dialect { .Mysql }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } {
+        if tx != .Auto || kind == .Returning { fail sql.Error.Usage }
+        execute(fd, s, params, kind)?
+    }
+    fn exec_script(s: str) fails { sql.Error } { let _ = execute(fd, s, [], .Exec)? }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Usage }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+    fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Usage }
+}

@@ -108,6 +108,7 @@ test "partial statements fail without a parser trap" (seed: u64, mut tape: std.T
         "select", "update", "set", "from", "where", "id", "authors", "join", "on", "as", "a", "case",
         "then", "end", "insert", "values", "(", ")", "()", "?", "1", "';'", "=", "in", ".", ",", "*",
         "returning", "limit", "exists", "::", "with", "sqlc.arg(a)", "group", "by", "order", "@id", "name",
+        "sqlc.slice(ids)", "sqlc.narg(name)", "sqlc.embed(a)", "?2", r"$1", "delete", "authors.id", "/*x*/",
     ]
     let src = "-- name: Q :one\n"
     let count = tape.pick(20)
@@ -117,8 +118,11 @@ test "partial statements fail without a parser trap" (seed: u64, mut tape: std.T
         query.push(" ")
     }
     src.push(query)
-    let db = fixture("postgresql")?
-    let _ = try check_query(db, src)
+    let engines = ["postgresql", "mysql", "sqlite"]
+    let db = fixture(engines[tape.pick(engines.len())])?
+    if (try check_query(db, src)) is .Ok(q) {
+        let _ = try generate(db, [q], Options { portable: true })
+    }
 }
 
 test "Blood type overrides follow aliased results and named parameters" {

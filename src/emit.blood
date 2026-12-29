@@ -6,46 +6,114 @@ priv fn header(o: Options) -> str {
 
 /// Raw strings avoid interpolation of PostgreSQL $n parameters and preserve
 /// comments and whitespace. Pick a delimiter that cannot occur in the SQL.
-priv fn literal(s: str) -> str {
+priv fn literal_hashes(s: str) -> str {
     let hashes = "#"
-    while s.contains("\"$hashes") { hashes.push("#") }
+    // Each quote followed by n hashes rules out delimiters through n.
+    // Scan the runs once, even when SQL contains thousands of hashes.
+    let pos = s.find("\"#") ?? s.len()
+    while pos < s.len() {
+        let end = pos+2
+        while end < s.len() && s.byte(end) == '#' { end += 1 }
+        while hashes.len() < end-pos { hashes.push("#") }
+        pos = s.find_from("\"#", end) ?? s.len()
+    }
+    hashes
+}
+
+priv fn literal(s: str) -> str {
+    let hashes = literal_hashes(s)
     "r$hashes\"$s\"$hashes"
 }
 
-priv fn emit_struct(mut out: str, db: Catalog, o: Options, name: str, fields: Vec<Column>) fails { Diagnostic } {
+/// Blood 0.0.24 expands derived Eq to a nested expression. Very wide
+/// records exceed the expansion and expression-depth budgets. Keep the
+/// same traits with flat statements and early exits for unequal fields.
+priv fn wide_traits(mut out: str, name: str, fields: Vec<str>) {
+    out.push("\nimpl std.Eq for $name {\n    fn eq(a: $name, b: $name) -> bool {\n")
+    for key in fields {
+        out.push("        if a.$key != b.$key { return false }\n")
+    }
+    out.push("        true\n    }\n}\n")
+    out.push("\nimpl std.Show for $name {\n    fn show(x: $name, mut s: str) {\n")
+    out.push("        s.push(\"$name { \")\n")
+    for i in 0..fields.len() {
+        let sep = if i == 0 { "" } else { ", " }
+        out.push("        s.push(\"$sep${fields[i]}: \")\n        std.Show.show(x.${fields[i]}, mut s)\n")
+    }
+    out.push("        s.push(\" }\")\n    }\n}\n")
+}
+
+/// Field names are shared with the argument list. A row decoder uses
+/// the exact names and mapped types already resolved for its struct.
+priv fn emit_struct(mut out: str, db: Catalog, o: Options, name: str, fields: Vec<Column>, mut symbols: Set<str>, decode: bool = false) -> Vec<str> fails { Diagnostic } {
     let names = unique_names(fields, o)
     let copyable = true
+    let types: Vec<str> = Vec.with_capacity(fields.len())
     for field in fields {
-        let typ = unwrapped_type(blood_type(db, field, o)?)
-        if !among(typ, ["bool", "i64", "i32", "i16", "i8", "u64", "u32", "u16", "u8", "f64", "f32"]) &&
+        types.push(blood_type(db, field, o)?)
+        if !copyable { continue }
+        let typ = unwrapped_type(types[types.len()-1])
+        if !(typ is "bool" | "i64" | "i32" | "i16" | "i8" | "u64" | "u32" | "u16" | "u8" | "f64" | "f32") &&
             !(db.enums.contains(field.typ) && typ == pascal(field.typ, o)) { copyable = false }
     }
-    let traits = if copyable { "Copy, Eq, Show" } else { "Eq, Show" }
-    out.push("\n@derive($traits)\npub struct $name {\n")
+    let wide = fields.len() > 256
+    if wide {
+        out.push(if copyable { "\n@derive(Copy)\n" } else { "\n" })
+    } else {
+        out.push(if copyable { "\n@derive(Copy, Eq, Show)\n" } else { "\n@derive(Eq, Show)\n" })
+    }
+    out.push("pub struct $name {\n")
     for i in 0..fields.len() {
-        let typ = blood_type(db, fields[i], o)?
-        out.push("    pub ${names[i]}: $typ\n")
+        out.push("    pub ")
+        out.push(names[i])
+        out.push(": ")
+        out.push(types[i])
+        out.push("\n")
     }
     out.push("}\n")
+    if wide { wide_traits(mut out, name, names) }
+    if decode {
+        let reader = decoder(name)
+        if !symbols.insert_str_view(reader) { fail problem("generated decoder conflicts with '$reader'") }
+        emit_decoder(mut out, db, o, name, fields, names, types, reader)?
+    }
+    names
 }
 
 priv fn takes_cell(typ: str) -> bool {
-    among(typ, ["sql.Val", "str", "Option<str>", "Vec<u8>", "Option<Vec<u8>>"])
+    typ is "sql.Val" | "str" | "Option<str>" | "Vec<u8>" | "Option<Vec<u8>>"
+}
+
+priv fn append_cell(mut out: str, db: Catalog, o: Options, col: Column, index: str, typ: str) fails { Diagnostic } {
+    if col.typ.ends_with("[]") {
+        out.push("decode_${array_suffix(db, col, o)?}_array(record.vals[$index])?")
+        return
+    }
+    if !takes_cell(typ) {
+        out.push("sql.FromVal.from_val(record.vals[")
+        out.push(index)
+        out.push("])?")
+        return
+    }
+    // The adapter already owns each value. Consume text and blobs in place
+    // so the typed result can take the buffer without another allocation.
+    if typ != "sql.Val" { out.push("match ") }
+    out.push("std.mem.replace<sql.Val>(mut record.vals[")
+    out.push(index)
+    out.push("], .Null)")
+    if typ == "sql.Val" { return }
+    out.push(" { ")
+    let optional = typ.starts_with("Option<")
+    if optional { out.push(".Null => .None, ") }
+    out.push(if typ.contains("str") { ".Text(v) => " } else { ".Bytes(v) => " })
+    out.push(if optional { ".Some(move v)" } else { "move v" })
+    out.push(", _ => fail sql.Error.Decode }")
 }
 
 priv fn decode_cell(db: Catalog, o: Options, col: Column, index: str) -> str fails { Diagnostic } {
-    if col.typ.ends_with("[]") { return "decode_${array_suffix(db, col, o)?}_array(record.vals[$index])?" }
-    // The adapter already owns each value. Consume text and blobs in place
-    // so the typed result can take the buffer without another allocation.
-    let typ = blood_type(db, col, o)?
-    let take = "std.mem.replace<sql.Val>(mut record.vals[$index], .Null)"
-    if typ == "sql.Val" { return take }
-    if takes_cell(typ) {
-        let variant = if typ.contains("str") { "Text" } else { "Bytes" }
-        let arms = if typ.starts_with("Option<") { ".Null => .None, .$variant(v) => .Some(move v)" } else { ".$variant(v) => move v" }
-        return "match $take { $arms, _ => fail sql.Error.Decode }"
-    }
-    "sql.FromVal.from_val(record.vals[$index])?"
+    let out = ""
+    append_cell(mut out, db, o, col, index, blood_type(db, col, o)?)?
+    out
 }
 
 priv fn width(db: Catalog, cols: Vec<Column>) -> u64 fails { Diagnostic } {
@@ -62,97 +130,174 @@ priv fn width(db: Catalog, cols: Vec<Column>) -> u64 fails { Diagnostic } {
 
 priv fn decoder(name: str) -> str { "read_${snake(name)}_record" }
 
-priv fn emit_decoder(mut out: str, db: Catalog, o: Options, name: str, fields: Vec<Column>) fails { Diagnostic } {
-    let names = unique_names(fields, o)
+priv fn emit_decoder(mut out: str, db: Catalog, o: Options, name: str, fields: Vec<Column>, names: Vec<str>, types: Vec<str>, reader: str) fails { Diagnostic } {
     let count = width(db, fields)?
-    out.push("\npriv fn ${decoder(name)}(mut record: sql.Record, offset: u64) -> $name fails { sql.Error } {\n")
+    out.push("\npriv fn $reader(mut record: sql.Record, offset: u64) -> $name fails { sql.Error } {\n")
     out.push("    if record.vals.len() < offset + $count { fail sql.Error.Decode }\n")
     out.push("    $name {\n")
     let pos: u64 = 0
     for i in 0..fields.len() {
         let f = fields[i]
         let index = if pos == 0 { "offset" } else { "offset + $pos" }
-        let value = ""
+        out.push("        ${names[i]}: ")
         if f.typ == "embed" {
             let t = db.tables[table_index(db, f.table)]
-            value = "${decoder(model_name(t.name, o))}(mut record, $index)?"
+            let value = "${decoder(model_name(t.name, o))}(mut record, $index)?"
             if f.nullable {
                 let checks: Vec<str> = []
                 for j in 0..t.columns.len() { checks.push("record.vals[offset + ${pos+j}].is_null()") }
                 value = "if ${std.text.join(checks, " && ")} { .None } else { .Some($value) }"
             }
+            out.push(value)
             pos += t.columns.len()
         } else {
-            value = decode_cell(db, o, f, index)?
+            append_cell(mut out, db, o, f, index, types[i])?
             pos += 1
         }
-        out.push("        ${names[i]}: $value,\n")
+        out.push(",\n")
     }
     out.push("    }\n}\n")
 }
 
-/// Pass fixed bindings as a slice literal. Only expanded lists need a
-/// growable parameter vector and a runtime SQL buffer.
-priv fn emit_params(mut out: str, db: Catalog, q: Query, o: Options, constant: str, args: Vec<str>) -> str fails { Diagnostic } {
-    let dynamic = false
-    for p in q.params { if p.slice { dynamic = true } }
+// A complete block always ends in a separator. Trim only the final
+// block so the generated SQL stays identical for every slice length.
+priv const SLICE_HELPER: str = r##"
+priv fn _sqlc_slice(mut query: str, count: u64) {
+    if count == 0 { query.push("NULL"); return }
+    let block = "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, "
+    let left = count
+    while left > 16 {
+        query.push(block)
+        left -= 16
+    }
+    query.push(block[0..left*3-2])
+}
+"##
+
+/// Keep prepared slice statements bounded per method. Only a single list
+/// can use this path. Cap both the number of lengths and the extra SQL
+/// source emitted for long statements. All other shapes use statement ID 0.
+priv fn emit_slice_sql(mut out: str, o: Options, parts: Vec<str>, lengths: Vec<str>, size: u64) {
+    let count = if lengths.len() == 1 { std.num.min(9u64, 1024 / (size+16)) } else { 0u64 }
+    if count > 0 {
+        out.push("    let (query, _id) = match _items {\n")
+        let marks = ""
+        for n in 0..count {
+            if n > 1 { marks.push(", ") }
+            if n > 0 { marks.push("?") }
+            let text = if n == 0 { "${parts[0]}NULL${parts[1]}" } else { "${parts[0]}$marks${parts[1]}" }
+            out.push("        $n => (${literal(text)}, ${fixed_id(o, text)}u64),\n")
+        }
+        out.push("        _ => {\n")
+    }
+    let indent = if count > 0 { "            " } else { "    " }
+    let local = if count > 0 { "_sql" } else { "query" }
+    out.push("${indent}let $local = std.text.with_capacity(${size + 3 * lengths.len()} + 3 * _items)\n")
+    for i in 0..parts.len() {
+        out.push("$indent$local.push(${literal(parts[i])})\n")
+        if i < lengths.len() { out.push("${indent}_sqlc_slice(mut $local, ${lengths[i]})\n") }
+    }
+    if count > 0 { out.push("            (move _sql, 0u64)\n        }\n    }\n") }
+    else { out.push("    let _id = 0u64\n") }
+}
+
+/// Pass fixed bindings as a slice literal. Replay expanded lists in SQL
+/// order, including repeated named arguments and following scalar slots.
+priv fn emit_params(mut out: str, db: Catalog, q: Query, o: Options, constant: str, args: Vec<str>, dynamic: bool) -> str fails { Diagnostic } {
     if !dynamic {
-        let bindings: Vec<str> = []
+        if args.is_empty() { return "$constant, []" }
+        if args.len() == 1 { return "$constant, [${encode_cell(db, o, q.params[0], args[0])?}]" }
+        let bindings: Vec<str> = Vec.with_capacity(args.len())
         for i in 0..args.len() { bindings.push(encode_cell(db, o, q.params[i], args[i])?) }
         return "$constant, [${std.text.join(bindings, ", ")}]"
     }
-    // A slice changes every later placeholder's index. Replay slots in SQL
-    // order as anonymous placeholders, even for repeated named arguments.
     let ts = lex(q.sql, db.engine)?
     let plan = bind_slots(ts, db.engine)?
-    let start: u64 = 0
-    out.push("    let query = \"\"\n    let bindings: Vec<sql.Val> = []\n")
+    let lengths: Vec<str> = []
+    let parts: Vec<str> = []
+    let part = ""
+    let fixed = 0u64
+    let start = 0u64
+    let build = ""
     for i in 0..ts.len() {
-        let .Some(idx) = plan.slots.lookup(i) else { continue }
+        let .Some(idx) = bind_slot(plan, i) else { continue }
         if idx >= args.len() { fail problem("invalid slice parameter index") }
         let arg = args[idx]
-        out.push("    query.push(${literal(q.sql[start..ts[i].start])})\n")
+        part.push(q.sql[start..ts[i].start])
         if q.params[idx].slice {
-            out.push("    if $arg.is_empty() { query.push(\"NULL\") }\n")
-            out.push("    for item in 0..$arg.len() {\n")
-            out.push("        if item > 0 { query.push(\", \") }\n        query.push(\"?\")\n")
-            out.push("        bindings.push(sql.ToVal.to_val($arg[item])?)\n    }\n")
+            parts.push(std.mem.take(mut part))
+            lengths.push("$arg.len()")
+            let item = q.params[idx].clone()
+            item.slice = false
+            let binding = encode_cell(db, o, item, "item")?
+            build.push("    for item in $arg { bindings.push($binding) }\n")
         } else {
-            out.push("    query.push(\"?\")\n    bindings.push(sql.ToVal.to_val($arg)?)\n")
+            fixed += 1
+            part.push("?")
+            let binding = encode_cell(db, o, q.params[idx], arg)?
+            build.push("    bindings.push($binding)\n")
         }
         start = ts[i].end
     }
-    out.push("    query.push(${literal(q.sql[start..q.sql.len()])})\n")
+    part.push(q.sql[start..q.sql.len()])
+    parts.push(move part)
+    let capacity = if fixed == 0 { "_items" } else { "_items + $fixed" }
+    let dialect = if db.engine == "mysql" { "Mysql" } else { "Sqlite" }
+    out.push("    let _items = ${std.text.join(lengths, " + ")}\n")
+    out.push("    if $capacity > sql.Dialect.$dialect.caps().max_bind_params { fail sql.Error.Usage }\n")
+    emit_slice_sql(mut out, o, parts, lengths, q.sql.len())
+    out.push("    let bindings: Vec<sql.Val> = Vec.with_capacity($capacity)\n")
+    out.push(build)
     "query, bindings"
 }
 
 /// A stable nonzero ID opts a static statement into the adapter cache.
 /// Expanded slices have a different SQL shape for each length and bypass it.
 priv fn statement_id(o: Options, q: Query) -> u64 {
-    if !o.prepare { return 0 }
     for p in q.params { if p.slice { return 0 } }
-    std.num.max(1, std.hash.wyhash(q.sql, 0))
+    fixed_id(o, q.sql)
 }
 
-priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbols: Set<str>, mut session: SessionEmitter) fails { Diagnostic } {
+priv fn fixed_id(o: Options, text: str) -> u64 {
+    if !o.prepare { return 0 }
+    std.num.max(1, std.hash.wyhash(text, 0))
+}
+
+/// A visitor takes ownership of each decoded row. Its failure set is
+/// forwarded so callers can stop on their own errors as well as SQL errors.
+priv fn visitor_header(name: str, signature: Vec<str>, result: str, service: str) -> str {
+    let method = service != "sql.Db"
+    let prefix = if method { "SqliteQueries." } else { "" }
+    let params = if method { "mut _q: SqliteQueries, " } else { "" }
+    if !signature.is_empty() { params.push("${std.text.join(signature, ", ")}, ") }
+    let doc = "/// Return false to stop. The count includes the last row visited."
+    "\n$doc\npub fn ${prefix}visit_${name}(${params}_visit: (move $result) -> bool fails E) -> u64 needs { $service } fails { sql.Error, E } {\n"
+}
+
+@derive(Copy)
+priv struct SharedHelpers {
+    slice: bool = false
+    batch: bool = false
+}
+
+priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbols: Set<str>, mut helpers: SharedHelpers, mut session: SessionEmitter) fails { Diagnostic } {
     let name = safe_var(q.name)
-    let base = pascal(q.name, o)
     let constant = "${std.text.ascii_upper_str(name)}_SQL"
     let command = q.command
     let portable = o.portable || !session_enabled(db.engine, o)
-    let stmt_id = statement_id(o, q)
     let scalar = q.fields.len() == 1 && q.fields[0].typ != "embed"
     let grouped = if is_batch(command) { q.params.len() > 1 } else { q.params.len() > o.param_limit }
-    let args: Vec<str> = []
-    let signature: Vec<str> = []
-    if !symbols.insert(name.clone()) { fail problem("duplicate function name '$name'") }
-    if grouped {
+    let row = !scalar && q.model.is_empty() && !q.fields.is_empty()
+    let base = if grouped || row { pascal(q.name, o) } else { "" }
+    let args: Vec<str> = Vec.with_capacity(q.params.len())
+    let signature: Vec<str> = Vec.with_capacity(if grouped { 1 } else { q.params.len() })
+    if !symbols.insert_str_view(name) { fail problem("duplicate function name '$name'") }
+    let names = if grouped {
         let params = "${base}Params"
-        if !symbols.insert(params.clone()) { fail problem("duplicate struct '$params'") }
-        emit_struct(mut out, db, o, params, q.params)?
+        if !symbols.insert_str_view(params) { fail problem("duplicate struct '$params'") }
         signature.push("arg: $params")
-    }
-    let names = unique_names(q.params, o)
+        emit_struct(mut out, db, o, params, q.params, mut symbols)?
+    } else { unique_names(q.params, o) }
     for i in 0..q.params.len() {
         let v = names[i]
         if grouped { args.push("arg.$v") } else {
@@ -165,25 +310,51 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
     else if command == ":execresult" { result = "ExecResult" }
     else if scalar { result = blood_type(db, q.fields[0], o)? }
     else if !q.model.is_empty() { result = model_name(q.model, o) }
-    else if !q.fields.is_empty() {
+    else if row {
         result = "${base}Row"
-        if !symbols.insert(result.clone()) { fail problem("duplicate struct '$result'") }
-        emit_struct(mut out, db, o, result, q.fields)?
-        if portable { emit_decoder(mut out, db, o, result, q.fields)? }
+        if !symbols.insert_str_view(result) { fail problem("duplicate struct '$result'") }
+        let _ = emit_struct(mut out, db, o, result, q.fields, mut symbols, portable)?
     }
     let many = command == ":many"
+    let visit = many && !q.writes && o.visitors
+    if visit && !symbols.insert("visit_$name") { fail problem("duplicate function name 'visit_$name'") }
     let ret = if result.is_empty() { "" } else if many { " -> Vec<$result>" } else { " -> $result" }
-    let sql = q.sql.clone()
     let visibility = if o.export_queries { "pub" } else { "priv" }
     let dynamic = false
     for p in q.params { if p.slice { dynamic = true } }
-    if !dynamic || o.export_queries { out.push("\n$visibility const $constant: str = ${literal(sql)}\n") }
+    if !dynamic || o.export_queries {
+        let hashes = literal_hashes(q.sql)
+        out.push("\n$visibility const $constant: str = r$hashes\"")
+        out.push(q.sql)
+        out.push("\"$hashes\n")
+    }
+    if dynamic && !helpers.slice {
+        if !symbols.insert("_sqlc_slice") { fail problem("generated helper conflicts with '_sqlc_slice'") }
+        out.push(SLICE_HELPER)
+        helpers.slice = true
+    }
     let file = std.path.file_name(q.source) ?? "query.sql"
-    let doc = "\n/// ${file.replace("\n", "_").replace("\r", "_")} · ${q.name} $command\n"
+    if file.contains("\n") || file.contains("\r") { file = file.replace("\n", "_").replace("\r", "_") }
+    let doc = "\n/// $file · ${q.name} $command\n"
+    if command == ":copyfrom" && o.copyfrom_rows > 1 {
+        if emit_copyfrom(mut out, mut session, db, o, q, args, constant, doc)? {
+            if !symbols.insert("_copy_$name") { fail problem("generated helper conflicts with '_copy_$name'") }
+            return
+        }
+    }
+    if portable && is_batch(command) && !helpers.batch {
+        if !symbols.insert("_sqlc_run_batch") { fail problem("generated helper conflicts with '_sqlc_run_batch'") }
+        out.push(BATCH_HELPER)
+        helpers.batch = true
+    }
     if portable { out.push(doc) }
     if session_enabled(db.engine, o) { session.code.push(doc[0..doc.len()-1]) }
+    // Visitors execute the same SQL as their vector counterpart. Both
+    // use exactly the same statement slot and slice-length metadata.
+    let visitor = SessionEmitter { slots: session.slots, lengths: session.lengths }
     if o.crypt_sqlite {
         emit_crypt_method(mut session, db, o, q, result, ret, signature, args, constant)?
+        if visit { emit_crypt_method(mut visitor, db, o, q, result, ret, signature, args, constant, true)? }
     }
     if is_batch(command) {
         if portable { emit_batch(mut out, db, o, q, result, scalar, constant)? }
@@ -192,11 +363,16 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
     }
     if !o.crypt_sqlite && session_enabled(db.engine, o) {
         emit_sqlite_method(mut session, db, o, q, result, ret, signature, args)?
+        if visit { emit_sqlite_method(mut visitor, db, o, q, result, ret, signature, args, false, true)? }
     }
+    if visit { session.code.push(visitor.code) }
     if !portable { return }
     if !dynamic && !many { out.push("@inline\n") }
     out.push("pub fn $name(${std.text.join(signature, ", ")})$ret needs { sql.Db } fails { sql.Error } {\n")
-    let params = emit_params(mut out, db, q, o, constant, args)?
+    let stmt_id = if dynamic { "_id" } else { "${statement_id(o, q)}" }
+    let setup = ""
+    let params = emit_params(mut setup, db, q, o, constant, args, dynamic)?
+    out.push(setup)
     if command == ":exec" || command == ":execrows" || command == ":execresult" {
         out.push("    let .Exec { changes } = sql.Db.run(.Auto, .Exec, $params, $stmt_id)? else { fail sql.Error.Internal }\n")
         if command == ":execrows" { out.push("    changes\n") }
@@ -204,7 +380,8 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
         else { out.push("    let _ = changes\n") }
     } else {
         let mode = if q.writes { "Returning" } else { "Query" }
-        out.push("    let .Rows { rows } = sql.Db.run(.Auto, .$mode, $params, $stmt_id)? else { fail sql.Error.Internal }\n")
+        let run = "    let .Rows { rows } = sql.Db.run(.Auto, .$mode, $params, $stmt_id)? else { fail sql.Error.Internal }\n"
+        out.push(run)
         let value = if scalar { decode_cell(db, o, q.fields[0], "0")? }
             else if command == ":execlastid" { "sql.FromVal.from_val(record.vals[0])?" }
             else { "${decoder(result)}(mut record, 0)?" }
@@ -213,6 +390,15 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
             out.push("    let out: Vec<$result> = Vec.with_capacity(rows.items.len())\n    for record in mut rows.items {\n")
             out.push("        if record.vals.len() != $count { fail sql.Error.Decode }\n")
             out.push("        out.push($value)\n    }\n    out\n")
+            if visit {
+                out.push("}\n")
+                out.push(visitor_header(name, signature, result, "sql.Db"))
+                out.push(setup)
+                out.push(run)
+                out.push("    let _seen = 0u64\n    for record in mut rows.items {\n")
+                out.push("        if record.vals.len() != $count { fail sql.Error.Decode }\n")
+                out.push("        _seen += 1\n        if !_visit($value)? { break }\n    }\n    _seen\n")
+            }
         } else {
             if command == ":execlastid" {
                 out.push("    if rows.items.is_empty() { fail sql.Error.NotFound }\n    let record = rows.items[rows.items.len() - 1]\n")
@@ -228,13 +414,15 @@ priv fn emit_function(mut out: str, db: Catalog, q: Query, o: Options, mut symbo
 }
 
 priv fn generate(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Output> fails { Diagnostic } {
+    check_copyfrom_rows(o.copyfrom_rows)?
     for key in o.rename.keys_view() {
         let v = o.rename.get(key) ?? ""
         if !valid_ident(v) { fail problem("invalid rename '$v'") }
     }
     let models = header(o)
     let methods = header(o)
-    let symbols: Set<str> = Set.new()
+    let models_count = if o.omit_unused { 0u64 } else { db.tables.len() }
+    let symbols: Set<str> = Set.with_capacity(queries.len() + models_count)
     for q in queries {
         if q.command == ":execresult" {
             models.push("\n@derive(Copy, Eq, Show)\npub struct ExecResult {\n    pub rows_affected: i64\n}\n")
@@ -242,17 +430,33 @@ priv fn generate(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Output> fa
             break
         }
     }
-    emit_arrays(mut models, db, o, queries)?
+    emit_arrays(mut models, db, o, queries, mut symbols)?
     for key in db.enums.keys_view() { emit_enum(mut models, db, o, key, mut symbols)? }
-    for table in sorted_tables(db, queries, o)? {
+    let portable = o.portable || !session_enabled(db.engine, o)
+    let used = if o.omit_unused || portable { used_models(queries) } else { Set.new() }
+    let indices = sorted_tables(db, used, o)
+    if indices.len() >= 32 { std.text.reserve(mut models, 128 * indices.len()) }
+    for i in indices {
+        let table = db.tables[i]
         let name = model_name(table.name, o)
-        if !symbols.insert(name.clone()) { fail problem("duplicate model '$name'") }
-        emit_struct(mut models, db, o, name, table.columns)?
-        if (o.portable || !session_enabled(db.engine, o)) && used_model(queries, table.name) { emit_decoder(mut models, db, o, name, table.columns)? }
+        if !symbols.insert_str_view(name) { fail problem("duplicate model '$name'") }
+        let _ = emit_struct(mut models, db, o, name, table.columns, mut symbols, portable && used.contains(table.name))?
     }
     if o.crypt_sqlite && !session_enabled(db.engine, o) { fail problem("crypt_sqlite requires an enabled SQLite session") }
     let session = SessionEmitter {}
-    for q in queries { emit_function(mut methods, db, q, o, mut symbols, mut session)? }
+    if queries.len() >= 32 {
+        // Reserve for the shared function skeletons. Projection code and
+        // variable-length SQL can grow the same buffers as needed.
+        let estimate = (if portable { 384u64 } else { 64u64 }) * queries.len()
+        for q in queries {
+            estimate += q.sql.len()
+            if portable && q.model.is_empty() && q.fields.len() > 1 { estimate += 96 * q.fields.len() }
+        }
+        std.text.reserve(mut methods, estimate)
+        if session_enabled(db.engine, o) { std.text.reserve(mut session.code, 768 * queries.len()) }
+    }
+    let helpers = SharedHelpers {}
+    for q in queries { emit_function(mut methods, db, q, o, mut symbols, mut helpers, mut session)? }
     if o.crypt_sqlite { emit_crypt_session(mut methods, session, symbols)? }
     else if session_enabled(db.engine, o) { emit_sqlite_session(mut methods, session, symbols)? }
     [

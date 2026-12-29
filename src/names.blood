@@ -20,20 +20,39 @@ priv fn singular(name: str) -> str {
     name.clone()
 }
 
+// Most columns already use lower snake case. A pass through the bytes
+// can leave those intact, including a single underscore between words.
+priv fn already_snake(bytes: [u8]) -> bool {
+    if bytes.is_empty() || !std.text.is_ascii_lower(bytes[0]) { return false }
+    let separator = false
+    for c in bytes {
+        if c == '_' {
+            if separator { return false }
+            separator = true
+        } else {
+            if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) { return false }
+            separator = false
+        }
+    }
+    !separator
+}
+
 priv fn snake(s: str) -> str {
+    if already_snake(s) { return s.clone() }
     let result = ""
+    let separator = false
     for i in 0..s.len() {
         let c = s.byte(i)
         if !std.text.is_ascii_alnum(c) {
-            if !result.is_empty() && !result.ends_with("_") { result.push("_") }
+            separator = !result.is_empty()
             continue
         }
-        if std.text.is_ascii_upper(c) && i > 0 && !result.ends_with("_") &&
+        if separator || (std.text.is_ascii_upper(c) && i > 0 &&
             (std.text.is_ascii_lower(s.byte(i-1)) || std.text.is_ascii_digit(s.byte(i-1)) ||
-            (std.text.is_ascii_upper(s.byte(i-1)) && std.text.is_ascii_lower(byte_at(s, i+1)) && !(i+2 == s.len() && s.byte(i+1) == 's'))) { result.push("_") }
-        result.push(lower(s[i..i+1].clone()))
+            (std.text.is_ascii_upper(s.byte(i-1)) && std.text.is_ascii_lower(byte_at(s, i+1)) && !(i+2 == s.len() && s.byte(i+1) == 's')))) { result.push("_") }
+        std.text.push_byte(mut result, std.text.ascii_lower(c))
+        separator = false
     }
-    if result.ends_with("_") { result = result[0..result.len()-1].clone() }
     if result.is_empty() { return "column" }
     if std.text.is_ascii_digit(result.byte(0)) { return "column_$result" }
     result
@@ -47,72 +66,97 @@ priv fn title(s: str) -> str {
 }
 
 priv fn pascal(name: str, o: Options) -> str {
-    if o.rename.lookup(name) is .Some(v) { return title(v) }
+    if !o.rename.is_empty() && o.rename.lookup(name) is .Some(v) { return title(v) }
+    let normalized = snake(name)
     let result = ""
-    for word in snake(name).split("_") {
-        result.push(title(word))
+    let upper = true
+    for i in 0..normalized.len() {
+        let c = normalized.byte(i)
+        if c == '_' { upper = true; continue }
+        let letter = if upper { std.text.ascii_upper(c) } else { c }
+        if letter < 128 { std.text.push_byte(mut result, letter) }
+        upper = false
     }
     if among(result, ["Set", "Map", "Vec", "Option", "Result", "NotFound", "Ordering", "Box", "Eq", "Show", "Copy"]) { return "Db$result" }
     result
 }
 
 priv fn model_name(name: str, o: Options) -> str {
-    let base = if name.starts_with("public.") { leaf(name) } else { name.replace(".", "_") }
+    let base = if !name.contains(".") { name.clone() } else if name.starts_with("public.") { leaf(name) } else { name.replace(".", "_") }
     pascal(if o.exact_names { base.clone() } else { singular(base) }, o)
 }
 
 priv fn safe_var(name: str) -> str {
     let v = snake(name)
-    if reserved(v) || among(v, ["sql", "std", "params", "rows", "out", "query", "arg", "record",
-        "item", "changes", "result", "row", "bindings", "main", "offset", "batch", "ops", "results"]) {
+    if reserved(v) || v is "sql" | "std" | "params" | "rows" | "out" | "query" | "arg" | "record" |
+        "item" | "changes" | "result" | "row" | "bindings" | "main" | "offset" | "batch" | "ops" | "results" {
         return "${v}_"
     }
     v
 }
 
 priv fn reserved(v: str) -> bool {
-    among(v, ["if", "else", "for", "while", "in", "let", "mut", "move", "view", "fn", "pub",
-        "priv", "struct", "enum", "type", "match", "return", "namespace", "use", "needs", "fails", "fail",
-        "loop", "continue", "break", "true", "false", "is", "as", "try", "catch", "provide", "service",
-        "layer", "test", "trait", "impl", "defer", "const", "where", "self", "linear", "extern",
-        "async", "await", "fork", "with", "requires", "ensures", "from", "errdefer", "assert", "bench",
-        "union", "unsafe", "static", "export", "alias", "do", "yield", "typealias"])
+    v is "if" | "else" | "for" | "while" | "in" | "let" | "mut" | "move" | "view" | "fn" | "pub" |
+        "priv" | "struct" | "enum" | "type" | "match" | "return" | "namespace" | "use" | "needs" | "fails" | "fail" |
+        "loop" | "continue" | "break" | "true" | "false" | "is" | "as" | "try" | "catch" | "provide" | "service" |
+        "layer" | "test" | "trait" | "impl" | "defer" | "const" | "where" | "self" | "linear" | "extern" |
+        "async" | "await" | "fork" | "with" | "requires" | "ensures" | "from" | "errdefer" | "assert" | "bench" |
+        "union" | "unsafe" | "static" | "export" | "alias" | "do" | "yield" | "typealias"
 }
 
 priv fn unique_names(cols: Vec<Column>, o: Options) -> Vec<str> {
-    let names: Vec<str> = []
+    let names: Vec<str> = Vec.with_capacity(cols.len())
+    // A linear search avoids building a map for short parameter lists.
+    // Wide projections also need the next suffix for repeated aliases.
+    let wide = cols.len() > 8
+    let used: Map<str, u64> = if wide { Map.with_capacity(cols.len()) } else { Map.new() }
     for c in cols {
-        let base = safe_var(o.rename.get(c.name) ?? c.name.clone())
-        let name = base.clone()
-        let suffix: u64 = 2
-        while names.contains(name) {
-            name = "${base}_$suffix"
+        let base = if !o.rename.is_empty() && o.rename.lookup(c.name) is .Some(v) { safe_var(v) }
+            else { safe_var(c.name) }
+        let suffix = 2u64
+        if !wide {
+            if !names.contains(base) { names.push(move base); continue }
+        } else {
+            // Map indices follow insertion order. Each new name goes into
+            // both collections at the same position.
+            let slot = used.ensure_str(base, 2)
+            if slot == names.len() { names.push(move base); continue }
+            suffix = used.values_view()[slot]
+        }
+        let name = "${base}_$suffix"
+        while (if !wide { names.contains(name) } else { used.contains(name) }) {
             suffix += 1
+            name = "${base}_$suffix"
+        }
+        if wide {
+            used.insert(move base, suffix+1)
+            used.insert_str_view(name, 2)
         }
         names.push(move name)
     }
     names
 }
 
-priv fn used_model(queries: Vec<Query>, name: str) -> bool {
+priv fn used_models(queries: Vec<Query>) -> Set<str> {
+    let used: Set<str> = Set.new()
     for q in queries {
-        if q.model == name { return true }
-        for f in q.fields { if f.typ == "embed" && f.table == name { return true } }
+        if !q.model.is_empty() { let _ = used.insert_str_view(q.model) }
+        for f in q.fields {
+            if f.typ == "embed" { let _ = used.insert_str_view(f.table) }
+        }
     }
-    false
+    used
 }
 
-priv fn sorted_tables(db: Catalog, queries: Vec<Query>, o: Options) -> Vec<Table> fails { Diagnostic } {
-    let tables: Vec<Table> = []
-    let names: Set<str> = Set.new()
-    for table in db.tables {
-        if o.omit_unused && !used_model(queries, table.name) { continue }
-        let name = model_name(table.name, o)
-        if !names.insert(name.clone()) { fail problem("duplicate model '$name'") }
-        tables.push(table.clone())
+/// Sort references into the catalog. The columns and lookup tables stay
+/// in place, and the same set of used models drives decoder emission.
+priv fn sorted_tables(db: Catalog, used: Set<str>, o: Options) -> Vec<u64> {
+    let indices: Vec<u64> = Vec.with_capacity(if o.omit_unused { used.len() } else { db.tables.len() })
+    for i in 0..db.tables.len() {
+        if !o.omit_unused || used.contains(db.tables[i].name) { indices.push(i) }
     }
-    tables.sort_by { a, b => a.name.cmp(b.name) }
-    tables
+    indices.sort_by { a, b => db.tables[a].name.cmp(db.tables[b].name) }
+    indices
 }
 
 test "model names, reserved names and initialisms" {

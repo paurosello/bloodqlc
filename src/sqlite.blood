@@ -30,7 +30,7 @@ priv fn release_unowned(move stmt: bsqlite.Statement) {
 
 priv fn wrong_owner(unreachable: bool) { assert !unreachable }
 
-priv fn check_sqlite(ddl: Vec<Statement>, catalog: Catalog, queries: Vec<Query>) needs { std.sys.Fs } fails { Diagnostic } {
+priv fn check_sqlite(ddl: Vec<Ddl>, catalog: Catalog, queries: Vec<Query>) needs { std.sys.Fs } fails { Diagnostic } {
     let db = bsqlite.Database.open_memory_rw() catch {
         e => { fail problem("cannot open in-memory SQLite catalog: $e") }
     }

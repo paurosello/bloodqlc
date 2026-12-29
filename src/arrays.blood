@@ -34,27 +34,67 @@ priv fn encode_cell(db: Catalog, o: Options, c: Column, arg: str) -> str fails {
     }
 }
 
+priv const ARRAY_QUOTE: str = r##"
+priv fn _sqlc_push_array_text(mut text: str, value: str) {
+    // Close the previous item, separate it and open the next in one append.
+    if text.len() == 1 { text.push("\"") } else { text.push("\",\"") }
+    let bytes: [u8] = value
+    let start = 0u64
+    let pos = 0u64
+    while pos < bytes.len() {
+        // A byte loop is cheaper than calling the scanner for short strings.
+        if bytes.len() >= 16 {
+            pos = std.bytes.find_byte2(bytes, pos, bytes.len(), '"', '\\')
+            if pos == bytes.len() { break }
+        } else if bytes[pos] != '"' && bytes[pos] != '\\' {
+            pos += 1
+            continue
+        }
+        text.push(value[start..pos])
+        text.push("\\")
+        start = pos
+        pos += 1
+    }
+    if start == 0 { text.push(value) } else { text.push(value[start..value.len()]) }
+}
+"##
+
+// Decode straight into the result. In particular, move unescaped text into
+// its final slot instead of constructing and cloning a Vec<str> first.
 priv const ARRAY_PARSE: str = r##"
-priv fn parse_array(v: sql.Val) -> Vec<str> fails { sql.Error } {
+priv fn _sqlc_array_text(v: sql.Val) -> view str fails { sql.Error } {
     let .Some(s) = v.as_str() else { fail sql.Error.Decode }
     if !s.starts_with("{") || !s.ends_with("}") { fail sql.Error.Decode }
-    let values: Vec<str> = []
+    s
+}
+
+priv fn _sqlc_array_capacity(bytes: [u8]) -> u64 {
+    // Sample a bounded prefix. Commas inside quoted elements can overestimate
+    // the count, especially when a single string contains many commas.
+    1 + std.bytes.count_byte(bytes[0..std.num.min(1024, bytes.len())], ',')
+}
+
+priv fn _sqlc_parse_array<T>(s: view str, decode: (move str) -> T fails E) -> Vec<T> fails { sql.Error, E } {
+    if s.len() == 2 { return [] }
     let i: u64 = 1
     let end = s.len() - 1
+    let bytes: [u8] = s
+    let values: Vec<T> = Vec.with_capacity(_sqlc_array_capacity(bytes))
     while i < end {
-        let quoted = s.byte(i) == '"'
+        let quoted = bytes[i] == '"'
         if quoted { i += 1 }
         let value = ""
         let first = i
+        let delimiter = if quoted { '"' } else { ',' }
         while i < end {
-            let c = s.byte(i)
-            if (quoted && c == '"') || (!quoted && c == ',') { break }
-            if c == '\\' {
-                value.push(s[first..i])
-                i += 1
-                if i == end { fail sql.Error.Decode }
-                first = i
+            if bytes[i] != '\\' {
+                i = std.bytes.find_byte2(bytes, i, end, delimiter, '\\')
+                if i == end || bytes[i] != '\\' { break }
             }
+            if first < i { value.push(s[first..i]) }
+            i += 1
+            if i == end { fail sql.Error.Decode }
+            first = i
             i += 1
         }
         value.push(s[first..i])
@@ -62,9 +102,9 @@ priv fn parse_array(v: sql.Val) -> Vec<str> fails { sql.Error } {
             if i == end { fail sql.Error.Decode }
             i += 1
         } else if value.is_empty() || value == "NULL" { fail sql.Error.Decode }
-        values.push(move value)
+        values.push(decode(move value)?)
         if i < end {
-            if s.byte(i) != ',' || i + 1 == end { fail sql.Error.Decode }
+            if bytes[i] != ',' || i + 1 == end { fail sql.Error.Decode }
             i += 1
         }
     }
@@ -72,8 +112,32 @@ priv fn parse_array(v: sql.Val) -> Vec<str> fails { sql.Error } {
 }
 "##
 
+priv const ARRAY_PARSE_PLAIN: str = r##"
+// PostgreSQL normally writes numbers and booleans without quotes. Parse
+// borrowed tokens directly and leave escapes to the full array parser.
+priv fn _sqlc_parse_plain_array<T>(s: view str, decode: view str -> T fails E) -> Vec<T> fails { sql.Error, E } {
+    if s.len() == 2 { return [] }
+    let bytes: [u8] = s
+    let end = s.len() - 1
+    if std.bytes.find_byte2(bytes, 1, end, '"', '\\') < end {
+        return _sqlc_parse_array<T>(s) { move value => decode(value)? }?
+    }
+    let values: Vec<T> = Vec.with_capacity(_sqlc_array_capacity(bytes))
+    let start: u64 = 1
+    while start <= end {
+        let stop = start
+        while stop < end && bytes[stop] != ',' { stop += 1 }
+        if stop == start { fail sql.Error.Decode }
+        values.push(decode(s[start..stop])?)
+        start = stop + 1
+    }
+    values
+}
+"##
+
 priv fn array_codec(mut out: str, elem: str, nullable: bool, encode: bool) {
     let is_enum = !among(elem, ["str", "i64", "f64", "bool"])
+    let quoted = elem == "str" || is_enum
     let stem = if nullable { "nullable_${snake(elem)}" } else { snake(elem) }
     let typ = if nullable { "Option<Vec<$elem>>" } else { "Vec<$elem>" }
     if encode {
@@ -82,54 +146,72 @@ priv fn array_codec(mut out: str, elem: str, nullable: bool, encode: bool) {
         if nullable { out.push("    let .Some(values) = arg else { return sql.null() }\n") }
         let source = if nullable { "values" } else { "arg" }
         let variable = if is_enum { "item" } else { "value" }
-        out.push("    let text = \"{\"\n    for $variable in $source {\n        if text.len() > 1 { text.push(\",\") }\n")
+        out.push("    let text = \"{\"\n")
+        if elem == "str" {
+            // Reserve payload, quotes, delimiters and room for one escape
+            // per item. Additional escapes grow the same buffer as needed.
+            out.push("    let spare = 4 * $source.len()\n    for value in $source { spare += value.len() }\n")
+            out.push("    std.text.reserve(mut text, spare)\n")
+        } else if elem == "i64" {
+            out.push("    let spare = $source.len()\n    for value in $source {\n")
+            out.push("        spare += std.text.decimal_len(std.i64.unsigned_abs(value))\n        if value < 0 { spare += 1 }\n    }\n")
+            out.push("    std.text.reserve(mut text, spare)\n")
+        } else if elem == "bool" { out.push("    std.text.reserve(mut text, 6 * $source.len())\n") }
+        out.push("    for $variable in $source {\n")
         if is_enum { out.push("        let .Text(value) = sql.ToVal.to_val(item)? else { fail sql.Error.Usage }\n") }
-        if elem == "str" || is_enum {
-            out.push(r##"        text.push("\"")
-        text.push(value.replace("\\", "\\\\").replace("\"", "\\\""))
-        text.push("\"")
-"##)
-        } else { out.push("        text.push(std.text.show(value))\n") }
-        out.push("    }\n    text.push(\"}\")\n    sql.text(text)\n}\n")
+        if quoted { out.push("        _sqlc_push_array_text(mut text, value)\n") }
+        else { out.push("        if text.len() > 1 { text.push(\",\") }\n        std.Show.show(value, mut text)\n") }
+        out.push("    }\n")
+        if quoted { out.push("    if !$source.is_empty() { text.push(\"\\\"\") }\n") }
+        out.push("    text.push(\"}\")\n    .Text(move text)\n}\n")
     } else {
         out.push("\npriv fn decode_${stem}_array(v: sql.Val) -> $typ fails { sql.Error } {\n")
         if nullable { out.push("    if v.is_null() { return .None }\n") }
-        out.push("    let out: Vec<$elem> = []\n    for value in parse_array(v)? {\n")
-        if elem == "str" { out.push("        out.push(value.clone())\n") }
-        else if is_enum { out.push("        out.push(sql.FromVal.from_val(sql.text(value))?)\n") }
+        if quoted {
+            out.push("    let values = _sqlc_parse_array<$elem>(_sqlc_array_text(v)?) { move value =>\n")
+        } else {
+            out.push("    let values = _sqlc_parse_plain_array<$elem>(_sqlc_array_text(v)?) { value =>\n")
+        }
+        if elem == "str" { out.push("        move value\n") }
+        else if is_enum { out.push("        sql.FromVal.from_val(sql.Val.Text(move value))?\n") }
         else if elem == "bool" {
-            out.push("        if value == \"t\" { out.push(true) }\n        else if value == \"f\" { out.push(false) }\n        else { fail sql.Error.Decode }\n")
+            out.push("        if value == \"t\" { true } else if value == \"f\" { false } else { fail sql.Error.Decode }\n")
         } else {
             out.push("        let parsed: Option<$elem> = try std.num.parse_$elem(value)\n")
-            out.push("        let .Some(item) = parsed else { fail sql.Error.Decode }\n        out.push(item)\n")
+            out.push("        let .Some(item) = parsed else { fail sql.Error.Decode }\n        item\n")
         }
-        out.push("    }\n")
-        out.push(if nullable { "    .Some(move out)\n}\n" } else { "    out\n}\n" })
+        out.push("    }?\n")
+        out.push(if nullable { "    .Some(move values)\n}\n" } else { "    values\n}\n" })
     }
 }
 
-priv fn emit_arrays(mut out: str, db: Catalog, o: Options, queries: Vec<Query>) fails { Diagnostic } {
-    let seen: Set<str> = Set.new()
-    let parser = false
+priv fn emit_array_decoder(mut out: str, db: Catalog, o: Options, c: Column, mut seen: Set<str>) fails { Diagnostic } {
+    if !c.typ.ends_with("[]") || !seen.insert("decode_${array_suffix(db, c, o)?}_array") { return }
+    if seen.insert("_sqlc_parse_array") {
+        let _ = seen.insert("_sqlc_array_text")
+        let _ = seen.insert("_sqlc_array_capacity")
+        out.push(ARRAY_PARSE)
+    }
+    let elem = array_element(db, c, o)?
+    if among(elem, ["i64", "f64", "bool"]) && seen.insert("_sqlc_parse_plain_array") { out.push(ARRAY_PARSE_PLAIN) }
+    array_codec(mut out, elem, c.nullable, false)
+}
+
+priv fn emit_arrays(mut out: str, db: Catalog, o: Options, queries: Vec<Query>, mut seen: Set<str>) fails { Diagnostic } {
     for q in queries {
         for c in q.params {
-            if c.typ.ends_with("[]") && seen.insert("in_${array_suffix(db, c, o)?}") {
-                array_codec(mut out, array_element(db, c, o)?, c.nullable, true)
+            if c.typ.ends_with("[]") && seen.insert("encode_${array_suffix(db, c, o)?}_array") {
+                let elem = array_element(db, c, o)?
+                if !among(elem, ["i64", "f64", "bool"]) && seen.insert("_sqlc_push_array_text") { out.push(ARRAY_QUOTE) }
+                array_codec(mut out, elem, c.nullable, true)
             }
         }
         for f in q.fields {
-            let fields: Vec<Column> = [f.clone()]
             if f.typ == "embed" {
                 let idx = table_index(db, f.table)
                 if idx >= db.tables.len() { fail problem("embedded relation '${f.table}' has no model") }
-                fields = db.tables[idx].columns.clone()
-            }
-            for c in fields {
-                if c.typ.ends_with("[]") && seen.insert("out_${array_suffix(db, c, o)?}") {
-                    if !parser { out.push(ARRAY_PARSE); parser = true }
-                    array_codec(mut out, array_element(db, c, o)?, c.nullable, false)
-                }
-            }
+                for c in db.tables[idx].columns { emit_array_decoder(mut out, db, o, c, mut seen)? }
+            } else { emit_array_decoder(mut out, db, o, f, mut seen)? }
         }
     }
 }

@@ -1,0 +1,106 @@
+namespace bloodqlc
+
+test "raw SQL literals use the shortest safe positive delimiter" {
+    assert literal("select 1") == "r#\"select 1\"#"
+    let text = "select 'π\"#α\"###ü\"##'"
+    assert literal(text) == "r####\"$text\"####"
+    let run = ""
+    for _ in 0..4096 { run.push("#") }
+    assert literal_hashes("inside \"$run") == "$run#"
+}
+
+test "wide aliases reserve both explicit and generated suffixes" {
+    let o = Options {}
+    o.rename.insert("legacy", "id")
+    let fields: Vec<Column> = []
+    for name in ["id", "id_2", "id", "id_3", "ID", "id_2", "legacy", "ID", "id", "id_2_2", "type", "Type"] {
+        fields.push(literal_col("integer", name))
+    }
+    let names = unique_names(fields, o)
+    assert names == ["id", "id_2", "id_3", "id_3_2", "id_4", "id_2_2", "id_5", "id_6", "id_7", "id_2_2_2", "type_", "type__2"]
+    for size in 0..=fields.len() {
+        assert unique_names(fields.slice(0, size), o) == names.slice(0, size)
+    }
+}
+
+test "row decoder follows mapped types, renamed fields and qualified models" {
+    let db = fixture("postgresql")?
+    let o = Options {}
+    o.rename.insert("author", "Writer")
+    o.rename.insert("bio", "details")
+    o.column_types.insert("authors.id", "u64")
+    let first = check_query(db, "-- name: ByID :one\nselect * from authors where id = $1")?
+    let second = check_query(db, "-- name: Names :many\nselect a.id, a.name as id, a.bio, a.name as details from authors a where a.id = $1 and a.name = $2")?
+    let files = generate(db, [move first, move second], o)?
+    let models = files[0].content
+    let queries = files[1].content
+    assert models.contains("pub struct Writer {")
+    assert models.contains("priv fn read_writer_record(")
+    assert queries.contains("pub fn by_id(id: u64) -> Writer")
+    assert queries.contains("pub fn names(arg: NamesParams) -> Vec<NamesRow>")
+    assert queries.contains("pub id: u64\n    pub id_2: str\n    pub details: Option<str>\n    pub details_2: str")
+    assert queries.contains("id: sql.FromVal.from_val(record.vals[offset])?")
+    assert queries.contains("details: match std.mem.replace<sql.Val>(mut record.vals[offset + 2], .Null) { .Null => .None")
+    assert queries.contains("details_2: match std.mem.replace<sql.Val>(mut record.vals[offset + 3], .Null) { .Text(v) => move v")
+}
+
+test "identifier fast paths preserve acronyms, punctuation and reserved words" {
+    assert snake("simple_field_4") == "simple_field_4"
+    assert snake("_HTTPClient---IDs") == "http_client_ids"
+    assert snake("___77ÉName") == "column_77_name"
+    assert snake("one__two__") == "one_two"
+    assert safe_var("namespace") == "namespace_"
+    assert safe_var("Rows") == "rows_"
+}
+
+test "dialect-specific type patterns distinguish real, float and numeric" {
+    assert category("postgresql", "real") == "float32"
+    assert category("mysql", "real") == "float64"
+    assert category("mysql", "float") == "float32"
+    assert category("sqlite", "float4") == "float64"
+    assert category("sqlite", "numeric") == "any"
+    assert category("postgresql", "pg_catalog.numeric") == "decimal"
+    assert category("mysql", "bigint unsigned") == "int64"
+}
+
+test "renames cannot shadow generated private helpers and constants" {
+    let source = Source { path: "schema.sql", text: "CREATE TABLE e(id INTEGER PRIMARY KEY, b BOOLEAN, r REAL, f BLOB)" }
+    let input = Source { path: "read.sql", text: "-- name: List :many\nSELECT * FROM e WHERE id IN (sqlc.slice(ids))" }
+    let batch = Source { path: "batch.sql", text: "-- name: Delete :batchexec\nDELETE FROM e WHERE id = ?" }
+    let copy = Source { path: "insert.sql", text: "-- name: Add :copyfrom\nINSERT INTO e(id) VALUES (?)" }
+    let db = Schema.parse("sqlite", [source])?
+    let o = Options { portable: true, copyfrom_rows: 2 }
+    for name in ["_sqlite_prepare_new", "SQLITE_RESET_FIRST", "_sqlite_bool", "_sqlite_float", "_sqlite_blob",
+        "_sqlc_slice", "_sqlc_run_batch", "_copy_add"] {
+        o.rename.insert("e", name.clone())
+        let result = try db.compile([input.clone(), batch.clone(), copy.clone()], o)
+        let .Err(error) = result else { fail problem("expected a collision on $name") }
+        assert error.message.contains(name)
+    }
+    o.rename.insert("e", "_copy_add")
+    o.copyfrom_rows = 1
+    assert (try db.compile([copy], o)).is_ok()
+}
+
+test "a generated private row decoder cannot shadow a public query" {
+    let source = Source { path: "schema.sql", text: "CREATE TABLE authors(id INTEGER PRIMARY KEY, name TEXT)" }
+    let input = Source { path: "q.sql", text: "-- name: ReadAuthorRecord :many\nSELECT * FROM authors" }
+    for engine in ["postgresql", "mysql", "sqlite"] {
+        let files = try compile(engine, [source.clone()], [input.clone()], Options { portable: true })
+        let .Err(error) = files else { fail problem("expected a decoder conflict") }
+        assert error.message.contains("read_author_record")
+    }
+    assert (try compile("sqlite", [source], [input])).is_ok()
+}
+
+test "wide parameters retain Eq and Show without deep automatic derives" {
+    let schema = Source { path: "s", text: "CREATE TABLE books(id INTEGER PRIMARY KEY)" }
+    let ids = std.text.join(Vec.filled(320, "?"), ", ")
+    let input = Source { path: "q", text: "-- name: ManyIds :many\nSELECT id FROM books WHERE id IN ($ids)" }
+    let code = compile("mysql", [schema], [input])?[1].content
+    assert code.contains("@derive(Copy)\npub struct ManyIdsParams")
+    assert code.contains("impl std.Eq for ManyIdsParams")
+    assert code.contains("if a.id_320 != b.id_320 { return false }")
+    assert code.contains("impl std.Show for ManyIdsParams")
+    assert code.contains("std.Show.show(x.id_320, mut s)")
+}

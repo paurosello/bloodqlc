@@ -4,13 +4,13 @@ sql:
     schema: pg_schema.sql
     queries: pg_queries.sql
     gen:
-      blood: {out: pg, package: dialects.pg}
+      blood: {emit_visitors: true, out: pg, package: dialects.pg}
     rules: [no-delete]
   - engine: mysql
     schema: mysql_schema.sql
     queries: mysql_queries.sql
     gen:
-      blood: {out: mysql, package: dialects.mysql}
+      blood: {emit_visitors: true, copyfrom_rows: 4, out: mysql, package: dialects.mysql}
 rules:
   - name: no-delete
     message: Reads and inserts only

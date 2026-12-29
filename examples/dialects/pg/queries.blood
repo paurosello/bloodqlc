@@ -9,20 +9,30 @@ pub struct ChangeStatusParams {
 
 priv const CHANGE_STATUS_SQL: str = r#"UPDATE tickets SET status = $1 WHERE id = $2"#
 
+priv fn _sqlc_run_batch<T>(batch: Vec<T>, op: T -> sql.BatchOp fails E) -> Vec<sql.BatchOut> needs { sql.Db } fails { sql.Error, E } {
+    let results = match batch.len() {
+        1 => sql.Db.run_batch(.Auto, [op(batch[0])?])?,
+        2 => sql.Db.run_batch(.Auto, [op(batch[0])?, op(batch[1])?])?,
+        _ => {
+            let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
+            for arg in batch { ops.push(op(arg)?) }
+            sql.Db.run_batch(.Auto, ops)?
+        }
+    }
+    if results.len() != batch.len() { fail sql.Error.Internal }
+    results
+}
+
 /// pg_queries.sql · ChangeStatus :batchexec
 pub fn change_status(batch: Vec<ChangeStatusParams>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
-    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
-    for arg in batch {
-        let bindings: Vec<sql.Val> = [
+    if batch.is_empty() { return [] }
+    let results = _sqlc_run_batch(batch) { arg =>
+        sql.BatchOp { kind: .Exec, sql: CHANGE_STATUS_SQL, stmt_id: 11974508636947158513, params: [
             sql.ToVal.to_val(arg.status)?,
             sql.int(arg.id),
-        ]
-        ops.push(sql.BatchOp { kind: .Exec, sql: CHANGE_STATUS_SQL.clone(), params: move bindings, stmt_id: 11974508636947158513 })
-    }
+        ] }
+    }?
     let out: Vec<i64> = Vec.with_capacity(batch.len())
-    if ops.is_empty() { return out }
-    let results = sql.Db.run_batch(.Auto, ops)?
-    if results.len() != ops.len() { fail sql.Error.Internal }
     for result in move results {
         let .Exec { changes } = result else { fail sql.Error.Internal }
         out.push(changes)
@@ -71,17 +81,13 @@ priv const GET_TICKETS_SQL: str = r#"SELECT id, status, labels, watchers FROM ti
 
 /// pg_queries.sql · GetTickets :batchone
 pub fn get_tickets(batch: Vec<i64>) -> Vec<Ticket> needs { sql.Db } fails { sql.Error } {
-    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
-    for arg in batch {
-        let bindings: Vec<sql.Val> = [
+    if batch.is_empty() { return [] }
+    let results = _sqlc_run_batch(batch) { arg =>
+        sql.BatchOp { kind: .Query, sql: GET_TICKETS_SQL, stmt_id: 16421646263604526709, params: [
             sql.int(arg),
-        ]
-        ops.push(sql.BatchOp { kind: .Query, sql: GET_TICKETS_SQL.clone(), params: move bindings, stmt_id: 16421646263604526709 })
-    }
+        ] }
+    }?
     let out: Vec<Ticket> = Vec.with_capacity(batch.len())
-    if ops.is_empty() { return out }
-    let results = sql.Db.run_batch(.Auto, ops)?
-    if results.len() != ops.len() { fail sql.Error.Internal }
     for result in move results {
         let .Rows { rows } = move result else { fail sql.Error.Internal }
         if rows.items.is_empty() { fail sql.Error.NotFound }
@@ -102,18 +108,14 @@ priv const IMPORT_TICKETS_SQL: str = r#"INSERT INTO tickets (status, labels) VAL
 
 /// pg_queries.sql · ImportTickets :copyfrom
 pub fn import_tickets(batch: Vec<ImportTicketsParams>) -> i64 needs { sql.Db } fails { sql.Error } {
-    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
-    for arg in batch {
-        let bindings: Vec<sql.Val> = [
+    if batch.is_empty() { return 0 }
+    let results = _sqlc_run_batch(batch) { arg =>
+        sql.BatchOp { kind: .Exec, sql: IMPORT_TICKETS_SQL, stmt_id: 17623767310489025004, params: [
             sql.ToVal.to_val(arg.status)?,
             encode_str_array(arg.labels),
-        ]
-        ops.push(sql.BatchOp { kind: .Exec, sql: IMPORT_TICKETS_SQL.clone(), params: move bindings, stmt_id: 17623767310489025004 })
-    }
+        ] }
+    }?
     let out: i64 = 0
-    if ops.is_empty() { return out }
-    let results = sql.Db.run_batch(.Auto, ops)?
-    if results.len() != ops.len() { fail sql.Error.Internal }
     for result in move results {
         let .Exec { changes } = result else { fail sql.Error.Internal }
         out += changes
@@ -125,17 +127,13 @@ priv const LIST_IDS_SQL: str = r#"SELECT id FROM tickets WHERE status = $1"#
 
 /// pg_queries.sql · ListIDs :batchmany
 pub fn list_ids(batch: Vec<State>) -> Vec<Vec<i64>> needs { sql.Db } fails { sql.Error } {
-    let ops: Vec<sql.BatchOp> = Vec.with_capacity(batch.len())
-    for arg in batch {
-        let bindings: Vec<sql.Val> = [
+    if batch.is_empty() { return [] }
+    let results = _sqlc_run_batch(batch) { arg =>
+        sql.BatchOp { kind: .Query, sql: LIST_IDS_SQL, stmt_id: 17539059625141051930, params: [
             sql.ToVal.to_val(arg)?,
-        ]
-        ops.push(sql.BatchOp { kind: .Query, sql: LIST_IDS_SQL.clone(), params: move bindings, stmt_id: 17539059625141051930 })
-    }
+        ] }
+    }?
     let out: Vec<Vec<i64>> = Vec.with_capacity(batch.len())
-    if ops.is_empty() { return out }
-    let results = sql.Db.run_batch(.Auto, ops)?
-    if results.len() != ops.len() { fail sql.Error.Internal }
     for result in move results {
         let .Rows { rows } = move result else { fail sql.Error.Internal }
         let group: Vec<i64> = Vec.with_capacity(rows.items.len())
@@ -159,4 +157,16 @@ pub fn list_tickets(ids: Vec<i64>) -> Vec<Ticket> needs { sql.Db } fails { sql.E
         out.push(read_ticket_record(mut record, 0)?)
     }
     out
+}
+
+/// Return false to stop. The count includes the last row visited.
+pub fn visit_list_tickets(ids: Vec<i64>, _visit: (move Ticket) -> bool fails E) -> u64 needs { sql.Db } fails { sql.Error, E } {
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, LIST_TICKETS_SQL, [encode_i64_array(ids)], 15518272360474843943)? else { fail sql.Error.Internal }
+    let _seen = 0u64
+    for record in mut rows.items {
+        if record.vals.len() != 4 { fail sql.Error.Decode }
+        _seen += 1
+        if !_visit(read_ticket_record(mut record, 0)?)? { break }
+    }
+    _seen
 }

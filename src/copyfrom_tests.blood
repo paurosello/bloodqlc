@@ -1,0 +1,69 @@
+namespace bloodqlc
+
+test "copyfrom grouping is explicit, bounded and only duplicates plain binding tuples" {
+    let schema = Source { path: "s", text: "CREATE TABLE books(id INTEGER PRIMARY KEY, score INTEGER NOT NULL)" }
+    let input = Source { path: "q", text: "-- name: Add :copyfrom\nINSERT INTO books(id, score) VALUES (sqlc.arg(id), sqlc.arg(score))" }
+    let expanded = Options { copyfrom_rows: 5, portable: true }
+    for engine in ["sqlite", "mysql", "postgresql"] {
+        let db = Schema.parse(engine, [schema.clone()])?
+        let before = db.compile([input.clone()])?
+        assert !before[1].content.contains("_copy_add")
+        let code = db.compile([input.clone()], expanded)?[1].content
+        let expected = if engine == "mysql" { "(?, ?), (?, ?)" }
+            else if engine == "postgresql" { r"($1, $2), ($3, $4)" }
+            else { "(?1, ?2), (?3, ?4)" }
+        assert code.contains(expected)
+        assert code.contains("if left >= 5") && code.contains("if left >= 2")
+        assert code.contains("run_batch(.Auto, ops)")
+        assert code.contains("batch.view_of()[start..start+n]")
+        if engine == "sqlite" { assert code.contains("SqliteQueries.add(") }
+        let expr = Source { path: "q", text: "-- name: Add :copyfrom\nINSERT INTO books(id, score) VALUES (sqlc.arg(id), 1)" }
+        let fallback = db.compile([expr], expanded)?[1].content
+        assert !fallback.contains("_copy_add")
+        assert (try db.compile([input.clone()], Options { copyfrom_rows: 0 })).is_err()
+        assert (try db.compile([input.clone()], Options { copyfrom_rows: 1025 })).is_err()
+    }
+}
+
+test "copyfrom uses stable IDs per shape and preserves repeated and reordered slots" {
+    let schema = Source { path: "s", text: "CREATE TABLE scores(a bigint NOT NULL, b bigint NOT NULL, c bigint NOT NULL)" }
+    let src = Source { path: "q", text: r#"-- name: Add :copyfrom
+INSERT INTO scores(a, b, c) VALUES ($2, $1, $2)"# }
+    let db = Schema.parse("postgresql", [schema])?
+    let o = Options { copyfrom_rows: 2 }
+    let a = db.compile([src.clone()], o)?[1].content
+    let sql = r"INSERT INTO scores(a, b, c) VALUES ($2, $1, $2), ($4, $3, $4)"
+    assert a.contains("${literal(sql)}, ${fixed_id(o, sql)}, 0)")
+    o.prepare = false
+    let b = db.compile([src], o)?[1].content
+    assert b.contains("${literal(sql)}, 0, 0)")
+}
+
+test "YAML validates the copyfrom group size" {
+    let prefix = "version: '2'\nsql:\n- engine: mysql\n  schema: s\n  queries: q\n  gen:\n    blood:\n      out: db\n      copyfrom_rows: "
+    let settings = config("${prefix}32")?
+    let .Some(o) = settings[0].options else { fail problem("options") }
+    assert o.copyfrom_rows == 32
+    for v in ["0", "-1", "2.5", "1025", "lots"] { assert (try config("$prefix$v")).is_err() }
+}
+
+test "copyfrom preserves executable MySQL comments by retaining the original statement" {
+    let schema = Source { path: "s", text: "CREATE TABLE scores(score BIGINT NOT NULL)" }
+    let db = Schema.parse("mysql", [schema])?
+    for expr in ["? /*! + 1 */", "?--1\n", "? /* keep */"] {
+        let sql = "INSERT INTO scores(score) VALUES ($expr)"
+        let input = Source { path: "q", text: "-- name: Add :copyfrom\n$sql" }
+        let code = db.compile([input], Options { copyfrom_rows: 4 })?[1].content
+        assert code.contains(sql) && !code.contains("_copy_add")
+    }
+}
+
+test "SQLite numbered aliases use the same positions for single inserts and groups" {
+    let schema = Source { path: "s", text: "CREATE TABLE e(a INTEGER NOT NULL, b INTEGER NOT NULL)" }
+    let db = Schema.parse("sqlite", [schema])?
+    for values in [":2,:1", "@2,@1", r"$2,$1", "?2,?1"] {
+        let input = Source { path: "q", text: "-- name: Add :copyfrom\nINSERT INTO e(a,b) VALUES ($values)" }
+        let code = db.compile([input], Options { copyfrom_rows: 2, portable: true })?[1].content
+        assert code.contains("VALUES (?2,?1)") && code.contains("VALUES (?2, ?1), (?4, ?3)")
+    }
+}

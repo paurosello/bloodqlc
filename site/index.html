@@ -12,6 +12,7 @@
   <header>
     <strong><img width="30" height="30" src="mark.svg" alt="" />bloodqlc</strong>
     <nav>
+      <a href="#benchmarks">Benchmarks</a>
       <a href="https://github.com/paurosello/bloodqlc#readme">Docs ↗</a>
       <a href="https://github.com/paurosello/bloodqlc">GitHub ↗</a>
     </nav>
@@ -52,6 +53,105 @@
         </div>
       </div>
     </section>
+    <section id="benchmarks" aria-labelledby="bench-title">
+      <div class="bench-heading">
+        <h2 id="bench-title">Benchmarks</h2>
+        <div class="filters" role="group" aria-label="Filter by database engine" hidden>
+          <button aria-pressed="true">All</button>
+          <button aria-pressed="false">SQLite</button>
+          <button aria-pressed="false">PostgreSQL</button>
+          <button aria-pressed="false">MySQL</button>
+        </div>
+      </div>
+      <p>Median time per call or generation run. Lower is better. Each row uses its own scale.</p>
+      <table>
+        <thead>
+          <tr><th>Workload</th><th>Before</th><th>After</th><th>Speedup</th></tr>
+        </thead>
+        <tbody>
+<!-- measurements:start -->
+          <tr data-engine="SQLite">
+            <th scope="row"><small>SQLite · 24 pairs</small>Bound page of 257 integer pairs</th>
+            <td data-label="Before" style="--relative:1.0000">53.64 µs</td>
+            <td data-label="After" style="--relative:0.0583">3.13 µs</td>
+            <td data-label="Speedup">17.16×</td>
+          </tr>
+          <tr data-engine="PostgreSQL">
+            <th scope="row"><small>PostgreSQL · 128 pairs</small>Live read of 128 tickets with arrays</th>
+            <td data-label="Before" style="--relative:1.0000">415.57 µs</td>
+            <td data-label="After" style="--relative:0.9029">375.22 µs</td>
+            <td data-label="Speedup">1.11×</td>
+          </tr>
+          <tr data-engine="MySQL">
+            <th scope="row"><small>MySQL · 128 pairs</small>Live insert of 31 products, groups of 4</th>
+            <td data-label="Before" style="--relative:1.0000">48.06 ms</td>
+            <td data-label="After" style="--relative:0.3000">14.42 ms</td>
+            <td data-label="Speedup">3.33×</td>
+          </tr>
+          <tr data-engine="SQLite">
+            <th scope="row"><small>SQLite · 96 pairs</small>First author lookup</th>
+            <td data-label="Before" style="--relative:0.9416">2.69 µs</td>
+            <td data-label="After" style="--relative:1.0000">2.85 µs</td>
+            <td data-label="Speedup">0.94×</td>
+          </tr>
+          <tr data-engine="SQLite">
+            <th scope="row"><small>SQLite · 120 pairs</small>Warm author lookup</th>
+            <td data-label="Before" style="--relative:1.0000">149.97 ns</td>
+            <td data-label="After" style="--relative:0.9425">141.34 ns</td>
+            <td data-label="Speedup">1.06×</td>
+          </tr>
+          <tr data-engine="SQLite">
+            <th scope="row"><small>SQLite · 120 pairs</small>Portable cached update, combined build</th>
+            <td data-label="Before" style="--relative:0.9020">2.40 µs</td>
+            <td data-label="After" style="--relative:1.0000">2.66 µs</td>
+            <td data-label="Speedup">0.90×</td>
+          </tr>
+          <tr data-engine="PostgreSQL">
+            <th scope="row"><small>PostgreSQL · 128 pairs</small>Live read of one ticket</th>
+            <td data-label="Before" style="--relative:1.0000">146.35 µs</td>
+            <td data-label="After" style="--relative:0.9968">145.88 µs</td>
+            <td data-label="Speedup">1.00×</td>
+          </tr>
+          <tr data-engine="MySQL">
+            <th scope="row"><small>MySQL · 128 pairs</small>Live read of one price</th>
+            <td data-label="Before" style="--relative:1.0000">195.94 µs</td>
+            <td data-label="After" style="--relative:0.9980">195.55 µs</td>
+            <td data-label="Speedup">1.00×</td>
+          </tr>
+          <tr data-engine="SQLite">
+            <th scope="row"><small>SQLite · 40 pairs</small>Generate 500 lookups</th>
+            <td data-label="Before" style="--relative:1.0000">8.75 ms</td>
+            <td data-label="After" style="--relative:0.7854">6.87 ms</td>
+            <td data-label="Speedup">1.27×</td>
+          </tr>
+          <tr data-engine="PostgreSQL">
+            <th scope="row"><small>PostgreSQL · 40 pairs</small>Generate 1,000 lookups on 1,000 tables</th>
+            <td data-label="Before" style="--relative:1.0000">67.36 ms</td>
+            <td data-label="After" style="--relative:0.1309">8.82 ms</td>
+            <td data-label="Speedup">7.64×</td>
+          </tr>
+          <tr data-engine="MySQL">
+            <th scope="row"><small>MySQL · 40 pairs</small>Generate 200 queries with 100 columns</th>
+            <td data-label="Before" style="--relative:1.0000">54.47 ms</td>
+            <td data-label="After" style="--relative:0.2334">12.71 ms</td>
+            <td data-label="Speedup">4.29×</td>
+          </tr>
+<!-- measurements:end -->
+        </tbody>
+      </table>
+      <p>
+        Blood 0.0.24 release builds on Apple silicon, compared with
+        <a href="https://github.com/paurosello/bloodqlc/commit/2019814">2019814</a>.
+        Live queries include local network and database time. The MySQL insert opts into
+        four rows per statement. The default is one.
+      </p>
+      <div class="bench-links">
+        <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks#reproduce-all-engines">Reproduce the runs ↗</a>
+        <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks/engines">Query results ↗</a>
+        <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks/compiler">Compiler results ↗</a>
+        <a href="https://github.com/paurosello/bloodqlc/raw/refs/heads/main/benchmarks/samples.zip">Raw samples ↓</a>
+      </div>
+    </section>
     <section id="start">
       <h2>Run the SQLite example</h2>
       <p>
@@ -75,7 +175,7 @@ blood build -o ./bloodqlc
     </section>
   </main>
   <footer>
-    bloodqlc <a href="https://github.com/paurosello/bloodqlc#benchmarks">Benchmarks ↗</a>
+    bloodqlc <a href="#benchmarks">Benchmarks ↑</a>
   </footer>
   <dialog aria-label="Bloodqlc launch film">
     <button id="close">Close ×</button>

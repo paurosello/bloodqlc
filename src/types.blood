@@ -5,28 +5,34 @@ priv fn unwrapped_type(typ: str) -> str {
 }
 
 priv fn category(engine: str, typ: str) -> str {
-    let t = typ.replace(" unsigned", "").replace("pg_catalog.", "")
-    if among(t, ["bool", "boolean", "bit"]) { return "bool" }
-    if among(t, ["integer", "int", "int4", "mediumint", "serial", "serial4", "int32"]) {
+    if typ.contains(" unsigned") || typ.contains("pg_catalog.") {
+        return type_category(engine, typ.replace(" unsigned", "").replace("pg_catalog.", ""))
+    }
+    type_category(engine, typ)
+}
+
+priv fn type_category(engine: str, t: str) -> str {
+    if t is "bool" | "boolean" | "bit" { return "bool" }
+    if t is "integer" | "int" | "int4" | "mediumint" | "serial" | "serial4" | "int32" {
         return if engine == "sqlite" { "int64" } else { "int32" }
     }
-    if among(t, ["bigint", "bigserial", "int8", "serial8", "int64", "unsigned big int"]) { return "int64" }
-    if among(t, ["smallint", "int2", "smallserial", "serial2", "tinyint", "year"]) {
+    if t is "bigint" | "bigserial" | "int8" | "serial8" | "int64" | "unsigned big int" { return "int64" }
+    if t is "smallint" | "int2" | "smallserial" | "serial2" | "tinyint" | "year" {
         if engine == "sqlite" { return "int64" }
         return if t == "tinyint" { "int8" } else { "int16" }
     }
-    if among(t, ["float4", "real", "float", "float8", "double", "double precision", "decimal", "numeric", "money"]) {
-        if among(t, ["decimal", "numeric", "money"]) {
+    if t is "float4" | "real" | "float" | "float8" | "double" | "double precision" | "decimal" | "numeric" | "money" {
+        if t is "decimal" | "numeric" | "money" {
             if engine != "sqlite" { return "decimal" }
             if t == "numeric" { return "any" }
         }
-        if (engine == "postgresql" && among(t, ["float4", "real"])) || (engine == "mysql" && t == "float") { return "float32" }
+        if (engine == "postgresql" && t is "float4" | "real") || (engine == "mysql" && t == "float") { return "float32" }
         return "float64"
     }
-    if among(t, ["text", "varchar", "character varying", "char", "character", "nchar", "nvarchar", "bpchar", "citext",
-        "tinytext", "mediumtext", "longtext", "clob", "string", "name", "enum", "set", "inet", "cidr", "macaddr", "xml", "interval"]) { return "str" }
-    if among(t, ["bytea", "blob", "tinyblob", "mediumblob", "longblob", "varbinary", "binary", "bytes"]) { return "bytes" }
-    if among(t, ["timestamp", "timestamp without time zone", "datetime", "datetime2"]) { return "timestamp" }
+    if t is "text" | "varchar" | "character varying" | "char" | "character" | "nchar" | "nvarchar" | "bpchar" | "citext" |
+        "tinytext" | "mediumtext" | "longtext" | "clob" | "string" | "name" | "enum" | "set" | "inet" | "cidr" | "macaddr" | "xml" | "interval" { return "str" }
+    if t is "bytea" | "blob" | "tinyblob" | "mediumblob" | "longblob" | "varbinary" | "binary" | "bytes" { return "bytes" }
+    if t is "timestamp" | "timestamp without time zone" | "datetime" | "datetime2" { return "timestamp" }
     if t == "timestamp with time zone" || t == "timestamptz" { return "timestamptz" }
     if t == "time" || t == "time without time zone" || t == "timetz" { return "time" }
     if t == "date" { return "date" }
@@ -42,7 +48,9 @@ priv fn blood_type(db: Catalog, c: Column, o: Options) -> str fails { Diagnostic
         return if c.nullable { "Option<Vec<$elem>>" } else { "Vec<$elem>" }
     }
     let k = category(db.engine, c.typ)
-    let override = o.column_types.get("${c.table}.${c.source_name}") ?? (o.db_types.get(c.typ) ?? "")
+    let override = if o.column_types.is_empty() && o.db_types.is_empty() { "" }
+        else if o.column_types.is_empty() { o.db_types.get(c.typ) ?? "" }
+        else { o.column_types.get("${c.table}.${c.source_name}") ?? (o.db_types.get(c.typ) ?? "") }
     let typ = if !override.is_empty() {
             if override != "Vec<u8>" { validate_namespace(override)? }
             override.clone()
@@ -51,7 +59,7 @@ priv fn blood_type(db: Catalog, c: Column, o: Options) -> str fails { Diagnostic
         else if k.starts_with("float") { "f64" }
         else if k == "bool" { "bool" }
         else if k == "bytes" { "Vec<u8>" }
-        else if k == "any" && !db.enums.contains(c.typ) { "sql.Val" }
+        else if k == "any" { "sql.Val" }
         else { "str" }
     if c.nullable && typ != "sql.Val" { typ = "Option<$typ>" }
     if c.slice { typ = "Vec<$typ>" }

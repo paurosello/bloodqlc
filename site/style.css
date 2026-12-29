@@ -271,3 +271,129 @@ video {
     font-size: 12px;
   }
 }
+
+.bench-heading,
+.filters:not([hidden]),
+.bench-links {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px 26px;
+}
+.bench-heading {
+  justify-content: space-between;
+}
+.filters button {
+  padding: 4px 0;
+  border-bottom: 2px solid transparent;
+}
+#benchmarks p {
+  margin: 18px 0;
+  max-width: 90ch;
+}
+#benchmarks a {
+  color: var(--red);
+}
+#benchmarks a:hover {
+  text-decoration: underline;
+}
+#benchmarks table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+#benchmarks tr {
+  border-bottom: var(--line);
+}
+#benchmarks th,
+#benchmarks td {
+  padding: 14px 0;
+  font-weight: 400;
+}
+#benchmarks thead,
+#benchmarks small {
+  color: #aca6a3;
+  font-size: 13px;
+}
+#benchmarks small {
+  display: block;
+}
+#benchmarks td {
+  width: 19%;
+}
+#benchmarks th:last-child,
+#benchmarks td:last-child {
+  text-align: right;
+  width: 14%;
+}
+#benchmarks td:last-child {
+  font: 26px/1.3 Anton;
+}
+#benchmarks td:not(:last-child)::after {
+  content: '';
+  display: block;
+  background: #66605f;
+  margin-top: 6px;
+  height: 4px;
+  width: calc(85% * var(--relative));
+}
+#benchmarks td:nth-child(3)::after {
+  background: var(--red);
+}
+@media (max-width: 740px) {
+  .filters:not([hidden]) {
+    gap: 8px 16px;
+  }
+  #benchmarks table,
+  #benchmarks tbody {
+    display: block;
+  }
+  #benchmarks thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  #benchmarks tbody tr:not([hidden]) {
+    display: grid;
+    grid-template-columns: 39% 39% 22%;
+    align-items: end;
+    padding: 16px 0;
+    gap: 8px 0;
+  }
+  #benchmarks tbody th {
+    grid-column: 1/-1;
+    padding: 0;
+  }
+  #benchmarks td,
+  #benchmarks td:last-child {
+    width: auto;
+    padding: 0;
+  }
+  #benchmarks td::before {
+    content: attr(data-label);
+    display: block;
+    font: 12px/1.6 Plex, monospace;
+    color: #aca6a3;
+  }
+  #benchmarks td:last-child {
+    font-size: 21px;
+  }
+}
+@media (max-width: 540px) {
+  header {
+    flex-direction: column;
+    gap: 12px;
+    align-items: start;
+  }
+  header nav {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .filters:not([hidden]) {
+    font-size: clamp(11px, 3.4vw, 14px);
+    gap: 8px 12px;
+  }
+}

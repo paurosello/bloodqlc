@@ -1,0 +1,69 @@
+namespace bloodqlc
+
+test "bare NOT IN arguments use the qualified left column" {
+    for engine in ["postgresql", "mysql", "sqlite"] {
+        let db = fixture(engine)?
+        let q = check_query(db, "-- name: Pick :many\nselect a.id from authors a where a.id not in (sqlc.arg(x), sqlc.arg(y), 3, sqlc.narg(z))")?
+        assert q.params.len() == 3
+        for p in q.params {
+            assert p.typ == "integer" && p.table == "authors" && p.source_name == "id"
+        }
+        assert !q.params[1].nullable && q.params[2].nullable
+        let literal = check_query(db, "-- name: List :many\nselect a.name from authors a where a.name not in ('x', sqlc.arg(y))")?
+        assert literal.params[0].typ == "text"
+    }
+}
+
+test "later IN items check repeated slots without merging MySQL arguments" {
+    for engine in ["postgresql", "mysql", "sqlite"] {
+        let db = fixture(engine)?
+        let sql = "-- name: Pick :many\nselect id from authors where id in (sqlc.arg(x), sqlc.arg(y)) or name in (sqlc.arg(a), sqlc.arg(y))"
+        if engine == "mysql" {
+            let q = check_query(db, sql)?
+            assert q.params.len() == 4 && q.params[1].typ == "integer" && q.params[3].typ == "text"
+        } else { assert (try check_query(db, sql)).is_err() }
+        let mixed = check_query(db, "-- name: Typed :many\nselect name from authors where name in (sqlc.arg(first), cast(sqlc.arg(last) as varchar))")?
+        assert mixed.params[0].typ == "text" && mixed.params[1].typ == "varchar"
+        let nested = check_query(db, "-- name: Nested :many\nwith p as (select id from authors where id not in (sqlc.arg(x), sqlc.arg(y))) select id from p where id in (select author_id from books where title = sqlc.arg(t))")?
+        assert nested.params[1].typ == "integer" && nested.params[2].typ == "text"
+    }
+}
+
+test "projection wildcards leave following parameters independent of multiplication" {
+    for engine in ["postgresql", "mysql", "sqlite"] {
+        let db = fixture(engine)?
+        let q = check_query(db, "-- name: WithTag :many\nselect *, sqlc.arg(tag) as label from authors where id = sqlc.arg(id)")?
+        assert q.fields.len() == 4 && q.fields[3].name == "label"
+        assert q.params[0].typ == "any" && q.params[1].typ == "integer"
+        assert q.sql.starts_with("select id, name, bio, ")
+        let product = check_query(db, "-- name: Times :many\nselect id * sqlc.arg(factor) as product from authors")?
+        assert product.params[0].typ == "integer"
+    }
+}
+
+test "compatible SQL type aliases and explicit casts keep their first binding" {
+    for engine in ["postgresql", "mysql", "sqlite"] {
+        let db = fixture(engine)?
+        for stmt in statements("schema.sql", "alter table authors add column age int", engine, false)? {
+            apply_schema(mut db, stmt)?
+        }
+        let q = check_query(db, "-- name: Alias :many\nselect id from authors where id = sqlc.arg(x) and age in (1, sqlc.arg(x))")?
+        assert q.params[0].source_name == "id" && !q.params[0].nullable
+        let cast = check_query(db, "-- name: Cast :many\nselect id from authors where id = cast(sqlc.arg(x) as int) and id in (1, sqlc.arg(x))")?
+        assert cast.params[0].typ == "int"
+    }
+}
+
+test "repeated IN binds preserve projection aliases and cross-width numeric comparisons" {
+    let sqlite = fixture("sqlite")?
+    let alias = check_query(sqlite, "-- name: Alias :many\nselect id as k from authors where id = ?1 order by k in (1, ?1)")?
+    assert alias.params.len() == 1 && alias.params[0].typ == "integer"
+    assert (try check_query(sqlite, "-- name: Invalid :many\nselect id from authors where id = ?1 order by missing in (1, ?1)")).is_err()
+    let pg = fixture("postgresql")?
+    for stmt in statements("schema.sql", "alter table authors add column age bigint", pg.engine, false)? {
+        apply_schema(mut pg, stmt)?
+    }
+    let widths = check_query(pg, "-- name: Widths :many\nselect id from authors where id = $1 or age in (0, $1)")?
+    assert widths.params.len() == 1 && widths.params[0].typ == "integer"
+    assert widths.params[0].source_name == "id" && !widths.params[0].nullable
+}

@@ -98,3 +98,36 @@ ORDER BY id;
 SELECT id FROM messages
 WHERE (id IN (sqlc.slice('ids')) OR id IN (sqlc.slice('ids'))) AND body <> sqlc.arg(skip)
 ORDER BY id;
+
+-- name: BoundPage :many
+SELECT id, score FROM counters WHERE id >= sqlc.arg(start_id) ORDER BY id LIMIT sqlc.arg(page_size);
+
+-- name: FirstScores :many
+SELECT score FROM counters ORDER BY id LIMIT ?;
+
+-- name: ReversedBinds :many
+SELECT id FROM counters WHERE id > ?2 ORDER BY id LIMIT ?1;
+
+-- name: MatchCounter :one
+SELECT id FROM counters WHERE id = ? AND score = ?;
+
+-- name: MatchSample :one
+SELECT label FROM samples WHERE id = sqlc.arg(key_id) AND flag = sqlc.arg(flag) AND amount >= sqlc.arg(min_amount) AND id < sqlc.arg(upper_id);
+
+-- name: FirstMessageAfter :one
+SELECT body FROM messages WHERE id >= ? ORDER BY id;
+
+-- name: ReadText :one
+SELECT body FROM messages WHERE id = ?;
+
+-- name: ReadBlob :one
+SELECT maybe_payload FROM samples WHERE id = ?;
+
+-- name: ReadPayload :one
+SELECT payload FROM samples WHERE id = ?;
+
+-- name: ReadLabel :one
+SELECT maybe_label FROM samples WHERE id = ?;
+
+-- name: InsertCounters :copyfrom
+INSERT INTO counters(id, score, adjustment) VALUES (:2, :1, :3);

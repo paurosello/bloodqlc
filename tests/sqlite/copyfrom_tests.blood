@@ -1,0 +1,49 @@
+namespace session_tests
+
+test "multi-row copies rebind nullable values and match portable execution across tails" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        let schema = std.sys.Fs.read_text("schema.sql")?
+        q.exec_script(schema)?
+        provide { sql.sqlite.MemoryWith(stmt_cache: .Lru { cap: 8 }) } {
+            sql.exec_script(schema)?
+            let next = 1i64
+            for n in [0u64, 1, 2, 3, 4, 5, 6, 7, 8, 19] {
+                let rows: Vec<db.InsertCountersParams> = []
+                for i in 0..n {
+                    let score = -(next + i.to_i64())
+                    rows.push(db.InsertCountersParams {
+                        id: -score, score,
+                        adjustment: if score % 2 == 0 { .Some(score * 3) } else { .None },
+                    })
+                }
+                assert q.insert_counters(rows)? == n.to_i64()
+                assert db.insert_counters(rows)? == n.to_i64()
+                for input in rows {
+                    let record = q.get_counter(input.id)?
+                    assert record.score == input.score && record.adjustment == input.adjustment
+                    assert record == db.get_counter(input.id)?
+                }
+                next += n.to_i64()
+            }
+        }
+    }
+}
+
+test "failed grouped inserts leave the session reusable and the caller controls rollback" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script(std.sys.Fs.read_text("schema.sql")?)?
+        let a = db.InsertCountersParams { id: 1, score: 2, adjustment: .None }
+        let b = db.InsertCountersParams { id: 2, score: 3, adjustment: .Some(0) }
+        q.exec_script("BEGIN IMMEDIATE")?
+        assert (try q.insert_counters([a,a])).is_err()
+        assert q.counters()?.is_empty()
+        assert q.insert_counters([a,b])? == 2
+        q.exec_script("ROLLBACK")?
+        assert q.counters()?.is_empty()
+        assert q.insert_counters([b,a])? == 2
+    }
+}

@@ -1,0 +1,119 @@
+namespace bloodqlc
+
+test "catalog indexes keep declaration order and public aliases across migrations" {
+    let db = Catalog { engine: "postgresql" }
+    for stmt in statements("schema", "create table public.users(id int); create table tasks(id text); create table work.logs(id bigint); create view names as select id from public.users", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    assert table_index(db, "users") == 0
+    assert table_index(db, "public.users") == 0
+    assert table_index(db, "public.tasks") == 1
+    assert table_index(db, "logs") == db.tables.len()
+    assert table_index(db, "work.logs") == 2
+    assert table_index(db, "names") == 3
+    for stmt in statements("schema", "drop table if exists missing, public.users; alter table public.tasks rename to todos; drop view names; create table users(id text); create table if not exists public.users(other text)", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    assert db.tables.len() == 3
+    assert table_index(db, "public.todos") == 0
+    assert table_index(db, "work.logs") == 1
+    assert table_index(db, "public.users") == 2
+    assert table_index(db, "tasks") == db.tables.len()
+    assert table_index(db, "names") == db.tables.len()
+    let duplicate = statements("schema", "create table public.users(id bigint)", db.engine, false)?
+    assert (try apply_schema(mut db, duplicate[0])).is_err()
+    let q = check_query(db, "-- name: Pick :one\nselect id from public.users")?
+    assert q.fields[0].typ == "text"
+}
+
+test "WITH relations stay local while reaching derived, nested and compound queries" {
+    let db = fixture("postgresql")?
+    let q = check_query(db, "-- name: Cases :many\nwith a(uid, label) as (select id, name from authors where id = @id), b as (select * from (select label from a) expanded) select label from b union all select label from a")?
+    assert q.params[0].typ == "integer"
+    assert q.fields[0].typ == "text"
+    assert q.sql.contains("select label from (select label from a)")
+    let inner = check_query(db, "-- name: Nested :one\nwith a as (select name from authors) select (with x as (select name from a) select name from x) as label")?
+    assert inner.fields[0].typ == "text" && inner.fields[0].nullable
+    assert (try check_query(db, "-- name: Missing :one\nselect name from a")).is_err()
+    assert (try check_query(db, "-- name: Missing :one\nwith a as (select name from x), x as (select name from authors) select name from a")).is_err()
+}
+
+test "wide columns stay indexed across ALTER, primary keys and projections" {
+    let db = Catalog { engine: "postgresql" }
+    let schema = "create table wide ("
+    for i in 0..32 { schema.push("c$i text, ") }
+    schema.push("key_id int, primary key(key_id)); alter table wide drop column c0, rename column c31 to tail, add extra bigint; create view wide_view as select * from wide")
+    for stmt in statements("schema", schema, db.engine, false)? { apply_schema(mut db, stmt)? }
+    for table in db.tables {
+        assert column_index(table, "c0") == table.columns.len()
+        assert column_index(table, "c31") == table.columns.len()
+        assert column_index(table, "tail") == 30
+        assert column_index(table, "key_id") == 31
+        assert column_index(table, "extra") == 32
+    }
+    let q = check_query(db, "-- name: Pick :one\nselect t.tail, t.key_id from wide_view t where t.extra = @extra")?
+    assert q.fields[0].typ == "text"
+    assert !q.fields[1].nullable
+    assert q.params[0].typ == "bigint"
+    let duplicate = statements("schema", "alter table wide add column extra int", db.engine, false)?
+    assert (try apply_schema(mut db, duplicate[0])).is_err()
+}
+
+test "failed multi-action ALTER preserves table and column indexes" {
+    let db = fixture("postgresql")?
+    let stmt = statements("schema", "alter table books rename to items, drop column title, drop column missing", db.engine, false)?
+    assert (try apply_schema(mut db, stmt[0])).is_err()
+    assert table_index(db, "items") == db.tables.len()
+    let q = check_query(db, "-- name: Pick :one\nselect title from books")?
+    assert q.fields[0].typ == "text"
+}
+
+test "borrowed relations preserve self-join nullability and local visibility" {
+    let db = fixture("postgresql")?
+    let joined = check_query(db, "-- name: Joined :many\nselect a.id, b.id from authors a left join authors b on b.id = a.id")?
+    assert !joined.fields[0].nullable && joined.fields[1].nullable
+    let both = check_query(db, "-- name: Both :many\nselect a.*, b.* from authors a full join authors b on b.id = a.id")?
+    assert both.fields.len() == 6 && both.fields[0].nullable && both.fields[3].nullable
+    let merged = check_query(db, "-- name: Merged :many\nselect * from authors a join books b using(id)")?
+    assert merged.sql.starts_with("select a.id, a.name, a.bio, b.author_id, b.title from")
+    let nested = check_query(db, "-- name: Nested :one\nselect (select (select a.label) from books b where b.author_id = a.uid) from (select id as uid, name as label from authors) a")?
+    assert nested.fields[0].typ == "text" && nested.fields[0].nullable
+    assert !db.tables[0].columns[0].nullable
+}
+
+test "table and CTE precedence follow declaration order" {
+    let db = fixture("postgresql")?
+    let first = check_query(db, "-- name: Existing :one\nwith authors as (select title as id from books) select id from authors")?
+    assert first.fields[0].typ == "integer"
+    let alias = check_query(db, "-- name: Alias :one\nwith labels as (select name from authors) select name from public.labels")?
+    assert alias.fields[0].typ == "text"
+    for stmt in statements("schema", "create view authors as select title from books; drop table public.authors", db.engine, false)? {
+        apply_schema(mut db, stmt)?
+    }
+    let next = check_query(db, "-- name: Next :one\nselect title from public.authors")?
+    assert next.fields[0].typ == "text"
+}
+
+test "projection errors preserve qualified names and ambiguous references" {
+    let db = fixture("postgresql")?
+    for (sql, expected) in [
+        ("select id from authors a join authors b on a.id=b.id", "ambiguous column 'id'"),
+        ("select a.missing from authors a", "unknown column 'a.missing'"),
+        ("select a.name from absent a", "unknown table 'absent'"),
+        ("select a.name + misspelled from authors a", "unknown column 'misspelled'"),
+        ("select (select bad.name) from authors a", "unknown column 'bad.name'"),
+        ("select a.name from authors a join books a on a.id=a.id", "duplicate table alias 'a'"),
+    ] {
+        let q = try check_query(db, "-- name: Invalid :one\n$sql")
+        let .Err(e) = q else { fail problem("accepted invalid query $sql") }
+        assert e.message == expected
+    }
+}
+
+test "wildcard expansion quotes aliases, reserved names and escaped delimiters" {
+    let db = Catalog { engine: "mysql" }
+    let schema = statements("schema", "create table docs(id int, `select` text, `foo``bar` text)", db.engine, false)?
+    apply_schema(mut db, schema[0])?
+    let q = check_query(db, "-- name: Pick :many\nselect `Use`.* from docs `Use`")?
+    assert q.sql == "select `Use`.id, `Use`.`select`, `Use`.`foo``bar` from docs `Use`"
+}

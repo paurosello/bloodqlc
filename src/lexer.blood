@@ -33,45 +33,57 @@ priv fn word_start(c: u8) -> bool {
 priv fn word_part(c: u8) -> bool { word_start(c) || std.text.is_ascii_digit(c) }
 
 priv fn quoted_end(s: str, start: u64, quote: u8, escapes: bool, line: u64) -> u64 fails { Diagnostic } {
+    let bytes: [u8] = s
     let i = start + 1
-    while i < s.len() {
-        let c = s.byte(i)
-        i += 1
-        if c == quote {
-            if byte_at(s, i) != quote { return i }
-            i += 1
-        } else if c == '\\' && escapes && i < s.len() {
-            i += 1
-        }
+    while i < bytes.len() {
+        i = if escapes { std.bytes.find_byte2(bytes, i, bytes.len(), quote, '\\') }
+            else { std.bytes.find_byte(bytes, i, bytes.len(), quote) }
+        if i >= bytes.len() { break }
+        if bytes[i] == quote && byte_at(s, i+1) != quote { return i+1 }
+        i += 2
     }
     fail problem("$line: unterminated quoted text")
 }
 
-priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
-    let tokens: Vec<Token> = []
-    let i: u64 = 0
-    let line: u64 = 1
+priv struct Scanner {
+    spare: Vec<Token> = []
+    pos: u64 = 0
+    line: u64 = 1
+}
+
+/// Keep the scanner position between statements. Only the current
+/// statement needs a token buffer, even for a large migration file.
+@inline(always)
+priv fn next_token(mut scan: Scanner, s: str, engine: str) -> Option<Token> fails { Diagnostic } {
+    let i = scan.pos
+    let line = scan.line
+    let bytes: [u8] = s
     while i < s.len() {
         let start = i
-        let c = s.byte(i)
-        let n = byte_at(s, i + 1)
+        let c = bytes[i]
         i += 1
         if std.text.is_ascii_space(c) {
             if c == '\n' { line += 1 }
             continue
         }
+        let n = byte_at(s, i)
         let kind = Kind.Symbol
         let value = ""
         let skip = false
         if (c == '-' && n == '-') || (engine == "mysql" && c == '#') {
-            while i < s.len() && s.byte(i) != '\n' { i += 1 }
+            i = std.num.min(s.len(), std.bytes.find_byte(bytes, i, s.len(), '\n'))
             let offset = if c == '#' { start + 1 } else { start + 2 }
-            value = s[offset..i].trim()
-            if value.starts_with("name:") { kind = .Annotation } else { skip = true }
+            let comment = std.text.trim_view(s[offset..i])
+            if comment.starts_with("name:") {
+                kind = .Annotation
+                value = comment.to_owned()
+            } else { skip = true }
         } else if c == '/' && n == '*' {
             i += 1
             let depth: u64 = 1
             while i < s.len() && depth > 0 {
+                i = std.bytes.find_byte2(bytes, i, s.len(), '*', '/')
+                if i >= s.len() { break }
                 if byte_at(s, i) == '*' && byte_at(s, i + 1) == '/' {
                     depth -= 1
                     i += 2
@@ -81,8 +93,11 @@ priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
                 } else { i += 1 }
             }
             if depth != 0 { fail problem("$line: unterminated block comment") }
-            value = s[start+2..i-2].trim()
-            if value.starts_with("name:") { kind = .Annotation } else { skip = true }
+            let comment = std.text.trim_view(s[start+2..i-2])
+            if comment.starts_with("name:") {
+                kind = .Annotation
+                value = comment.to_owned()
+            } else { skip = true }
         } else if c == '\'' || c == '"' || c == '`' || (c == '[' && engine == "sqlite") {
             let quote = if c == '[' { ']' } else { c }
             let escape = engine == "mysql" || (start > 0 && std.text.ascii_lower(s.byte(start - 1)) == 'e')
@@ -91,7 +106,7 @@ priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
             let q = s[i-1..i].clone()
             value = s[start+1..i-1].clone().replace("$q$q", q)
         } else if word_start(c) {
-            while word_part(byte_at(s, i)) { i += 1 }
+            while i < bytes.len && word_part(bytes[i]) { i += 1 }
             kind = .Word
             value = lower(s[start..i].clone())
         } else if std.text.is_ascii_digit(c) {
@@ -102,7 +117,7 @@ priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
             }
             kind = .Number
         } else if c == '$' && engine == "postgresql" && !std.text.is_ascii_digit(n) {
-            while word_part(byte_at(s, i)) { i += 1 }
+            while i < bytes.len && word_part(bytes[i]) { i += 1 }
             if byte_at(s, i) != '$' { fail problem("$line: invalid dollar quote or parameter") }
             i += 1
             let tag = s[start..i].clone()
@@ -114,97 +129,110 @@ priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
             while std.text.is_ascii_digit(byte_at(s, i)) { i += 1 }
             kind = .Bind
         } else if (c == '$' || c == '@' || c == ':') && word_part(n) {
-            while word_part(byte_at(s, i)) { i += 1 }
+            while i < bytes.len && word_part(bytes[i]) { i += 1 }
             kind = .Bind
         } else if (c == ':' && n == ':') || (c == '|' && n == '|') || (c == '&' && n == '&') ||
             (c == '<' && n == '>') || (c == '-' && n == '>') ||
             (n == '=' && (c == '>' || c == '<' || c == '!' || c == '=')) {
             i += 1
         }
-        if !skip {
-            if value.is_empty() && kind != .Literal && kind != .Quoted { value = s[start..i].clone() }
-            tokens.push(Token { kind, value: move value, start, end: i, line })
+        let start_line = line
+        if kind == .Quoted || kind == .Literal || (c == '/' && n == '*') {
+            line += std.bytes.count_byte(bytes[start..i], '\n')
         }
-        for j in start..i { if s.byte(j) == '\n' { line += 1 } }
+        if skip { continue }
+        if value.is_empty() && kind != .Literal && kind != .Quoted { value = s[start..i].clone() }
+        scan.pos = i
+        scan.line = line
+        return .Some(Token { kind, value: move value, start, end: i, line: start_line })
     }
+    scan.pos = i
+    scan.line = line
+    .None
+}
+
+priv fn lex(s: str, engine: str) -> Vec<Token> fails { Diagnostic } {
+    let scan = Scanner {}
+    let tokens: Vec<Token> = []
+    while next_token(mut scan, s, engine)? is .Some(t) { tokens.push(move t) }
     tokens
 }
 
 priv fn identifier(t: Token) -> bool { t.kind == .Word || t.kind == .Quoted }
 
 /// Structural comparisons must never interpret literal or quoted text as SQL.
-priv fn at(ts: Vec<Token>, i: u64) -> str {
+@inline
+priv fn at(ts: Vec<Token>, i: u64) -> view str {
     if i >= ts.len() { return "" }
     if ts[i].kind == .Literal { return "<literal>" }
     if ts[i].kind == .Bind { return "<bind>" }
     if ts[i].kind == .Quoted { return "<quoted>" }
-    ts[i].value.clone()
+    ts[i].value
+}
+
+priv fn next_statement(mut scan: Scanner, path: str, src: str, engine: str, annotated: bool) -> Option<Statement> fails { Diagnostic } {
+    let name = ""
+    let command = ""
+    let first = 0u64
+    let trigger_depth = 0u64
+    let depth = 0u64
+    let body = std.mem.take(mut scan.spare)
+    while next_token(mut scan, src, engine)? is .Some(t) {
+        if t.kind == .Annotation {
+            if !annotated { continue }
+            if !body.is_empty() || !name.is_empty() { fail problem("${t.line}: expected one statement per annotation") }
+            let parts = std.text.words_views(t.value)
+            if parts.len() != 3 || parts[0] != "name:" || !valid_ident(parts[1]) || !std.text.is_ascii_upper(parts[1].byte(0)) {
+                fail problem("${t.line}: expected -- name: QueryName :command")
+            }
+            name = parts[1].to_owned()
+            command = parts[2].to_owned()
+            if !(command is ":one" | ":many" | ":exec" | ":execrows" | ":execresult" | ":execlastid" | ":batchexec" | ":batchone" | ":batchmany" | ":copyfrom") {
+                fail problem("${t.line}: unsupported command $command")
+            }
+            continue
+        }
+        if t.kind == .Symbol {
+            if t.value == "(" {
+                depth += 1
+                if depth > 128 { fail problem("${t.line}: SQL nesting exceeds 128") }
+            } else if t.value == ")" {
+                if depth == 0 { fail problem("${t.line}: unmatched ')'") }
+                depth -= 1
+            } else if t.value == ";" && trigger_depth == 0 {
+                if body.is_empty() && name.is_empty() { continue }
+                break
+            }
+        }
+        // SQLite triggers can contain semicolons and nested CASE ... END.
+        if !annotated && engine == "sqlite" && depth == 0 && t.kind == .Word {
+            if t.value == "begin" && at(body, 0) == "create" && (at(body, 1) == "trigger" || at(body, 2) == "trigger") {
+                trigger_depth += 1
+            } else if trigger_depth > 0 && t.value == "case" { trigger_depth += 1 }
+            else if trigger_depth > 0 && t.value == "end" { trigger_depth -= 1 }
+        }
+        if body.is_empty() { first = t.start }
+        t.start -= first
+        t.end -= first
+        body.push(move t)
+    }
+    if body.is_empty() {
+        if !name.is_empty() { fail problem("missing SQL for $name") }
+        return .None
+    }
+    let line = body[0].line
+    if trigger_depth > 0 { fail problem("$line: unterminated trigger") }
+    if depth != 0 { fail problem("$line: unclosed '('") }
+    if annotated && name.is_empty() { fail problem("$line: missing -- name: annotation") }
+    let sql = src[first..first+body[body.len()-1].end].clone()
+    .Some(Statement { path: path.clone(), line, name: move name, command: move command, sql: move sql, tokens: move body })
 }
 
 priv fn statements(path: str, src: str, engine: str, annotated: bool) -> Vec<Statement> fails { Diagnostic } {
-    let scanned = lex(src, engine)?
-    let ts = if annotated { move scanned } else { scanned.filter { t => t.kind != .Annotation } }
+    let scan = Scanner {}
     let result: Vec<Statement> = []
-    let name = ""
-    let command = ""
-    let begin: u64 = 0
-    let trigger_depth: u64 = 0
-    let depth: u64 = 0
-    for i in 0..=ts.len() {
-        let tok = at(ts, i)
-        if i < ts.len() && ts[i].kind == .Annotation {
-            if annotated {
-                if begin != i || !name.is_empty() { fail problem("${ts[i].line}: expected one statement per annotation") }
-                let parts = ts[i].value.replace("\t", " ").split(" ").filter { x => !x.is_empty() }
-                if parts.len() != 3 || parts[0] != "name:" || !valid_ident(parts[1]) || !std.text.is_ascii_upper(parts[1].byte(0)) {
-                    fail problem("${ts[i].line}: expected -- name: QueryName :command")
-                }
-                name = parts[1].clone()
-                command = parts[2].clone()
-                if !among(command, [":one", ":many", ":exec", ":execrows", ":execresult", ":execlastid", ":batchexec", ":batchone", ":batchmany", ":copyfrom"]) {
-                    fail problem("${ts[i].line}: unsupported command $command")
-                }
-            }
-            begin = i + 1
-            continue
-        }
-        if tok == "(" {
-            depth += 1
-            if depth > 128 { fail problem("${ts[i].line}: SQL nesting exceeds 128") }
-        }
-        if tok == ")" {
-            if depth == 0 { fail problem("${ts[i].line}: unmatched ')'") }
-            depth -= 1
-        }
-        // SQLite trigger bodies are delimited by BEGIN ... END and may
-        // contain semi-colons and nested CASE ... END expressions.
-        if !annotated && engine == "sqlite" && depth == 0 {
-            if tok == "begin" && at(ts, begin) == "create" && (at(ts, begin+1) == "trigger" || at(ts, begin+2) == "trigger") {
-                trigger_depth += 1
-            } else if trigger_depth > 0 && tok == "case" { trigger_depth += 1 }
-            else if trigger_depth > 0 && tok == "end" { trigger_depth -= 1 }
-            if trigger_depth > 0 {
-                if i == ts.len() { fail problem("${ts[begin].line}: unterminated trigger") }
-                continue
-            }
-        }
-        if tok != ";" && i < ts.len() { continue }
-        if depth != 0 { fail problem("${ts[begin].line}: unclosed '('") }
-        if i > begin {
-            let first = ts[begin].start
-            let line = ts[begin].line
-            if annotated && name.is_empty() { fail problem("$line: missing -- name: annotation") }
-            let body = ts.slice(begin, i)
-            for t in mut body {
-                t.start -= first
-                t.end -= first
-            }
-            let sql = src[first..ts[i-1].end].clone()
-            result.push(Statement { path: path.clone(), line, name: name.clone(), command: command.clone(), sql: move sql, tokens: move body })
-            name = ""
-            command = ""
-        } else if !name.is_empty() { fail problem("missing SQL for $name") }
-        begin = i + 1
+    while next_statement(mut scan, path, src, engine, annotated)? is .Some(s) {
+        result.push(move s)
     }
     result
 }
@@ -213,11 +241,12 @@ priv fn statements(path: str, src: str, engine: str, annotated: bool) -> Vec<Sta
 priv struct Span { start: u64, end: u64 }
 
 /// First unparenthesized occurrence in a half-open range, or end.
-priv fn seek(ts: Vec<Token>, start: u64, end: u64, keys: Vec<str>) -> u64 {
+@inline
+priv fn seek(ts: Vec<Token>, start: u64, end: u64, keys: [str]) -> u64 {
     let depth: u64 = 0
     for i in start..end {
         let v = at(ts, i)
-        if depth == 0 && keys.contains(v) { return i }
+        if depth == 0 && among(v, keys) { return i }
         if v == "(" { depth += 1 }
         if v == ")" && depth > 0 { depth -= 1 }
     }
