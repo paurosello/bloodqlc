@@ -20,18 +20,22 @@
   </header>
   <main>
     <section class="hero">
-      <img class="stack" src="stack.png" alt="" />
       <div>
         <h1>Blood<span>qlc</span></h1>
         <p>
           Your agent writes SQL. You get <mark>typed Blood</mark>.<br />Use the skill to
           check queries against your schema, generate functions and run tests.
         </p>
-        <div class="actions">
-          <a class="start" href="#start">Use the agent skill ↓</a>
-          <a id="watch" href="bloodqlc.mp4">▶ Watch film <small>00:16</small></a>
-        </div>
+        <a class="start" href="#start">Use the agent skill ↓</a>
       </div>
+      <video
+        controls
+        playsinline
+        preload="metadata"
+        poster="ranked.jpg"
+        src="ranked.mp4"
+        aria-label="RankedBooks: SQL, generated Blood and the first two titles alphabetically for each author with at least three books."
+      ></video>
     </section>
     <section id="start" aria-labelledby="start-title">
       <div class="query-heading">
@@ -463,15 +467,5 @@ blood build -o ./bloodqlc
   <footer>
     bloodqlc <a href="#benchmarks">Benchmarks ↑</a>
   </footer>
-  <dialog aria-label="Bloodqlc launch film">
-    <button id="close">Close ×</button>
-    <video
-      controls
-      playsinline
-      preload="none"
-      src="bloodqlc.mp4"
-      aria-label="Write a named SQL query, run bloodqlc generate, and call get_author to return a typed Author."
-    ></video>
-  </dialog>
   <script src="site.js"></script>
 </html>

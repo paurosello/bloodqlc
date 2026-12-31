@@ -33,15 +33,6 @@ buttons.forEach((button) => {
     })
   }
 })
-const film = document.querySelector('dialog')
-const video = film.querySelector('video')
-document.querySelector('#watch').onclick = (event) => {
-  event.preventDefault()
-  film.showModal()
-  video.play().catch(() => {})
-}
-document.querySelector('#close').onclick = () => film.close()
-film.onclose = () => video.pause()
 document.querySelectorAll('[data-copy]').forEach((button) => {
   const source = document.getElementById(button.dataset.copy)
   button.hidden = false

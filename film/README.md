@@ -1,4 +1,8 @@
-# bloodqlc launch film
+# RankedBooks demo
+
+From `film/`, run `npm ci` and `node ranked.mjs` with the repo's `bloodqlc` binary built at the root and FFmpeg with libx264 installed. The script takes the RankedBooks SQL and call from the page, generates Blood against the authors schema and animates the field names into the generated structs. It writes `site/ranked.mp4` and the poster `site/ranked.jpg`.
+
+# Original bloodqlc launch film
 
 A silent 16-second Bloodshot project. Node draws transparent plates with the fonts in `site/fonts` and generates the timeline. Bloodshot animates, composites and encodes the film. The static page in `site/` works directly from disk.
 

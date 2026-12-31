@@ -28,7 +28,6 @@ header,
 footer,
 nav,
 strong,
-.actions,
 .choices {
   display: flex;
   align-items: center;
@@ -66,16 +65,16 @@ b,
   color: var(--red);
 }
 .hero {
-  display: flex;
-  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 49%;
+  gap: 28px;
   align-items: center;
   min-height: clamp(515px, 44vw, 605px);
 }
-.stack {
-  position: absolute;
-  width: 49%;
-  right: -2%;
-  z-index: -1;
+video {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  border: var(--line);
 }
 h1,
 h2,
@@ -84,7 +83,7 @@ p {
   font-weight: 400;
 }
 h1 {
-  font: clamp(100px, 11.1vw, 154px)/1.14 Anton;
+  font: min(10.3vw, 141px)/1.14 Anton;
   text-transform: uppercase;
   letter-spacing: -0.02em;
 }
@@ -108,14 +107,12 @@ mark {
   white-space: nowrap;
 }
 .start {
+  display: inline-block;
   padding: 12px 19px;
 }
 .start:hover {
   background: white;
   color: black;
-}
-#watch {
-  word-spacing: 2px;
 }
 small,
 i,
@@ -273,21 +270,6 @@ b {
   right: 18px;
   top: 24px;
 }
-dialog {
-  background: #0b0a0a;
-  border: var(--line);
-  width: min(95vw, 1200px);
-  text-align: right;
-}
-dialog::backdrop {
-  background: #000d;
-}
-video {
-  width: 100%;
-  display: block;
-  margin-top: 12px;
-  max-height: 78vh;
-}
 @media (max-width: 900px) {
   body {
     font-size: 14px;
@@ -295,7 +277,6 @@ video {
   .hero p {
     font-size: 15px;
   }
-  .actions,
   nav {
     gap: 15px;
   }
@@ -325,14 +306,8 @@ video {
     font-size: 17px;
   }
   .hero {
-    flex-direction: column;
-    padding: 12px 0 44px;
-    align-items: start;
-  }
-  .stack {
-    position: static;
-    width: min(71vw, 310px);
-    align-self: center;
+    grid-template-columns: 100%;
+    padding: 32px 0 44px;
   }
   h1 {
     font-size: 21vw;
@@ -357,9 +332,6 @@ video {
   }
   .choices button {
     min-height: 44px;
-  }
-  .actions {
-    flex-wrap: wrap;
   }
   .diagnostic,
   .pair > div,
