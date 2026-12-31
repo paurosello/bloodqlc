@@ -35,9 +35,7 @@ function clear() {
 }
 clear()
 text('▶  SQL → Typed Blood', 62, 100, 46, red)
-g.drawImage(await loadImage('../site/stack.png'), 631, 105, 680, 680)
-text('RANKED', 53, 408, 205, paper, 'Display')
-text('BOOKS', 53, 640, 205, red, 'Display')
+g.drawImage(await loadImage('../site/stack.png'), 315, 94, 650, 650)
 writeFileSync('../site/ranked.jpg', canvas.toBuffer('image/jpeg', 94))
 
 // Leave gaps for the names that travel from the SQL to the generated fields.
