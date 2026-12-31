@@ -1,4 +1,4 @@
-"""Summarize paired samples from the compiler, generated code and live probes."""
+"""Summarize samples from the compiler, generated code and live probes."""
 import argparse
 import csv
 import statistics
@@ -7,11 +7,7 @@ from collections import defaultdict
 from pathlib import Path
 
 
-HEADERS = [
-    "suite", "work", "variant", "pairs", "before_ns", "after_ns", "speedup",
-    "after_wins", "paired_p10", "paired_p90", "before_allocs", "after_allocs",
-    "before_bytes", "after_bytes",
-]
+HEADERS = ["suite", "work", "variant", "samples", "median_ns", "allocs", "bytes"]
 
 
 def unique(mapping, key, value):
@@ -23,29 +19,26 @@ def unique(mapping, key, value):
 def compiler(rows):
     for row in rows:
         key = ("compiler", row["case"], row["command"])
-        yield key, row["pair"], (int(row["before_ns"]), int(row["after_ns"]))
+        yield key, row["run"], (int(row["elapsed_ns"]),)
 
 
 def generated(rows):
     processes = defaultdict(dict)
     for row in rows:
         key = (row["suite"], row["work"], int(row["size"]))
-        pair = row["pair"]
+        run = row["run"]
         n = int(row["iterations"])
-        values = [int(row[f"{version}_{field}"]) / n
-                  for field in ("elapsed_ns", "allocations", "bytes")
-                  for version in ("before", "after")]
-        unique(processes[key, pair], int(row["round"]), values)
-    for (key, pair), rounds in processes.items():
+        values = [int(row[field]) / n for field in ("elapsed_ns", "allocations", "bytes")]
+        unique(processes[key, run], int(row["round"]), values)
+    for (key, run), rounds in processes.items():
         if set(rounds) != set(range(6)):
-            raise ValueError(f"incomplete rounds for {key} pair {pair}")
+            raise ValueError(f"incomplete rounds for {key} run {run}")
         del rounds[0]
-        yield key, pair, list(map(statistics.median, zip(*rounds.values())))
+        yield key, run, list(map(statistics.median, zip(*rounds.values())))
 
 
 def shared(rows):
-    # Check the whole matrix, including the discarded warmup. A matching
-    # before/after checksum alone would miss differences between engines.
+    # Check the whole matrix across engines, including the discarded warmup.
     cases = {"lookup": (1, 64), "page": (32, 32), "scan": (1024, 4),
              "update": (1, 32), "insert": (1, 32), "batch": (32, 2)}
     seen = defaultdict(list)
@@ -59,13 +52,12 @@ def shared(rows):
             raise ValueError(f"invalid shared sample: {row}")
         if checksums.setdefault(work, row["checksum"]) != row["checksum"]:
             raise ValueError(f"different shared checksums for {work}")
-        seen[engine, work].append((int(row["round"]), row["version"]))
+        seen[engine, work].append(int(row["round"]))
     engines = {engine for engine, _ in seen}
     if engines not in ({"sqlite"}, {"sqlite", "postgresql", "mysql"}):
         raise ValueError("expected SQLite alone or all three engines")
-    rounds = len(next(iter(seen.values()))) // 2
-    order = [(i, v) for i in range(rounds)
-             for v in (("after", "before") if i % 2 else ("before", "after"))]
+    rounds = len(next(iter(seen.values())))
+    order = list(range(rounds))
     for engine in engines:
         for work in cases:
             if rounds < 3 or rounds % 2 == 0 or seen[engine, work] != order:
@@ -74,25 +66,21 @@ def shared(rows):
 
 
 def live(rows, column="engine", prefix="live-"):
-    pairs = defaultdict(dict)
+    checks = {}
     for row in rows:
         key = (prefix + row[column], row["work"], int(row["rows"]))
-        unique(pairs[key, row["round"]], row["version"], row)
-    for (key, pair), versions in pairs.items():
-        before, after = versions["before"], versions["after"]
-        if before["checksum"] != after["checksum"] or before["calls"] != after["calls"]:
-            raise ValueError(f"different work for {key} pair {pair}")
-        if pair != "0":
-            yield key, pair, [int(row[k]) / int(row["calls"])
-                              for k in ("elapsed_ns", "allocs", "bytes")
-                              for row in (before, after)]
+        check = row["checksum"], row["calls"]
+        if checks.setdefault(key, check) != check:
+            raise ValueError(f"different work for {key}")
+        if row["round"] != "0":
+            yield key, row["round"], [int(row[k]) / int(row["calls"])
+                                      for k in ("elapsed_ns", "allocs", "bytes")]
 
 
 def sessions(rows):
     for row in rows:
         key = (row["suite"], row["case"], row["route"])
-        yield key, row["pair"], [float(row[k]) for k in (
-            "before_ns", "after_ns", "before_allocs", "after_allocs")]
+        yield key, row["run"], (float(row["elapsed_ns"]), float(row["allocs"]))
 
 
 def main():
@@ -105,33 +93,30 @@ def main():
             fields = reader.fieldnames or []
             if "command" in fields:
                 parse = compiler
-            elif "before_elapsed_ns" in fields:
+            elif "iterations" in fields:
                 parse = generated
             elif "shared_engine" in fields:
                 parse = shared
             elif "engine" in fields:
                 parse = live
-            elif "route" in fields and "before_ns" in fields:
+            elif "route" in fields and "elapsed_ns" in fields:
                 parse = sessions
             else:
                 parser.error(f"unknown CSV format in {path}")
-            for key, pair, values in parse(reader):
-                unique(groups[key], (path, pair), values)
+            for key, run, values in parse(reader):
+                unique(groups[key], (path, run), values)
     if not groups:
         parser.error("no complete samples")
     out = csv.writer(sys.stdout, lineterminator="\n")
     width = max(len(v) for group in groups.values() for v in group.values())
-    out.writerow(HEADERS[:8+width])
+    out.writerow(HEADERS[:4+width])
     for key, group in sorted(groups.items()):
         samples = group.values()
         if len(samples) < 2:
-            parser.error(f"need at least two pairs for {key}")
-        a, b, *other = map(statistics.median, zip(*samples))
-        ratios = [v[0] / v[1] for v in samples]
-        q = statistics.quantiles(ratios, n=10, method="inclusive")
-        out.writerow([*key, len(samples), round(a, 2), round(b, 2), round(a/b, 3),
-                      sum(x > 1 for x in ratios), round(q[0], 3), round(q[-1], 3),
-                      *[round(v, 3) for v in other], *([""] * (width-2-len(other)))])
+            parser.error(f"need at least two runs for {key}")
+        elapsed, *other = map(statistics.median, zip(*samples))
+        out.writerow([*key, len(samples), round(elapsed, 2),
+                      *[round(v, 3) for v in other], *([""] * (width-1-len(other)))])
 
 
 if __name__ == "__main__":

@@ -16,13 +16,11 @@ def main():
             if not row["case"].startswith("Crypt/"):
                 continue
             key = row["suite"], row["case"].removeprefix("Crypt/")
-            sample = groups[key][int(row["pair"])]
+            sample = groups[key][int(row["run"])]
             route = row["route"]
             if route in sample:
                 parser.error(f"duplicate result for {key} {route}")
-            # 'after' identifies the executable built with the new compiler.
-            # It runs all three routes, including the original Crypt helpers.
-            sample[route] = float(row["after_ns"])
+            sample[route] = float(row["elapsed_ns"])
     if not groups:
         parser.error("no Crypt samples")
     out = csv.writer(sys.stdout, lineterminator="\n")

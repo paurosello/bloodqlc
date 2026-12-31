@@ -2,7 +2,7 @@
 # Run a built probe from its private working directory on fresh databases.
 set -eu
 work=$PWD
-pairs=$1
+rounds=$1
 pg=
 my=
 cleanup() {
@@ -29,4 +29,4 @@ until docker exec "$pg" pg_isready -q -h 127.0.0.1 -U postgres &&
     if [ "$tries" -ge 90 ]; then echo "Database startup timed out" >&2; exit 1; fi
     sleep 1
 done
-./live "$(docker port "$pg" 5432/tcp | cut -d: -f2)" "$(docker port "$my" 3306/tcp | cut -d: -f2)" "$pairs"
+./live "$(docker port "$pg" 5432/tcp | cut -d: -f2)" "$(docker port "$my" 3306/tcp | cut -d: -f2)" "$rounds"

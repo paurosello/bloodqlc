@@ -50,7 +50,7 @@ The [fixture](runner/src/crypt_fixture.blood) has eight accounts, 128 mailboxes 
 
 Times are median microseconds per operation. Each process warms up, then rotates through all six execution orders and checks that every route returns matching checksums. We take each route's median across six rounds, then its median across processes. Speedup divides Crypt's median by the corresponding generated median. Wins count processes where the generated session ran faster. Disk tests use WAL and FULL synchronization. The [sync probe](probe/README.md) examines commit costs separately.
 
-The [CSV](crypt.csv) includes both generated paths and their win counts. The [analysis](../crypt_results.py) selects the current build's `after_ns` column for **all three routes**, including original Crypt. The separate [compiler revision comparison](../engines/sessions.csv) keeps the route fixed and compares generated versions.
+The [CSV](crypt.csv) includes both generated paths and their win counts. The [analysis](../crypt_results.py) uses all three routes from the same executable. The [session table](../engines/sessions.csv) lists each route’s median and allocation count.
 
 ### Reproduce this comparison
 
@@ -69,7 +69,7 @@ We benchmarked database code from two Blood projects. [Crypt](https://github.com
 
 **For Crypt, keep system SQLite for a mixed read/write workload.** The portable port with a statement cache cut the four-query read from 15.73 to 9.57 µs and the label edit from 71.24 to 59.63 µs on disk. The direct Blood SQLite session was faster on the read at 7.24 µs but took 281.11 µs for the edit. Switching database engines is a consequential part of that migration.
 
-**For TodoBackend, use a session if the caller can own a connection.** Both versions use Blood SQLite. The session improved all eight median file-backed timings. Fetching one item reached 3.04× throughput, loading the dashboard reached 1.33× and the create-through-delete sequence reached 1.17×. The portable port kept the existing pool and gained less.
+**For TodoBackend, use a session if the caller can own a connection.** Both upstream and generated queries use Blood SQLite. The session improved all eight median file-backed timings. Fetching one item reached 3.04× throughput, loading the dashboard reached 1.33× and the create-through-delete sequence reached 1.17×. The portable port kept the existing pool and gained less.
 
 ![Session and portable throughput relative to the upstream queries on disk and in memory](comparison.svg)
 

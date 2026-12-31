@@ -31,10 +31,10 @@ def measurements(path):
     return data
 
 
-def timings(row):
-    a, b = float(row["before_ns"]), float(row["after_ns"])
+def timing(row):
+    a = float(row["median_ns"])
     scale, unit = (1e6, "ms") if a >= 1e6 else (1e3, "µs") if a >= 1e3 else (1, "ns")
-    return f"{a/scale:.2f}", f"{b/scale:.2f}", unit, f"{a/b:.2f}"
+    return f"{a/scale:.2f}", unit
 
 
 def highlights(shared):
@@ -49,37 +49,26 @@ def highlights(shared):
     ]
     html, svg = [], []
     markdown = [
-        "", "| Engine | Workload | Before | After | Speedup | Faster pairs |",
-        "| --- | --- | ---: | ---: | ---: | ---: |",
+        "", "| Engine | Workload | Median | Samples |",
+        "| --- | --- | ---: | ---: |",
     ]
     for i, (engine, title, note, row) in enumerate(cases):
-        before, after, unit, speedup = timings(row)
-        before, after = f"{before} {unit}", f"{after} {unit}"
-        wins = f"{row['after_wins']}/{row['pairs']}"
-        a, b = float(row["before_ns"]), float(row["after_ns"])
-        # Both bars start at zero and use the longer time in this pair as full width.
-        baseline, updated = a / max(a, b), b / max(a, b)
-        markdown.append(f"| {engine} | {title} | {before} | {after} | **{speedup}×** | {wins} |")
+        value, unit = timing(row)
+        samples = row["samples"]
+        markdown.append(f"| {engine} | {title} | {value} {unit} | {samples} |")
         html.extend([
             '        <figure>',
-            f'          <figcaption>{engine} <small>Faster in {wins} pairs</small></figcaption>',
-            f'          <div class="factor">{speedup}<span>×</span></div>',
+            f'          <figcaption>{engine} <small>{samples} samples</small></figcaption>',
+            f'          <div class="factor">{value}<span>{unit}</span></div>',
             f'          <h3>{escape(title)}</h3>',
             f'          <p>{escape(note)}</p>',
-            f'          <div class="timing">Before <i style="--relative:{baseline:.4f}"></i>{before}</div>',
-            f'          <div class="timing">After <i style="--relative:{updated:.4f}"></i>{after}</div>',
             '        </figure>',
         ])
         svg.extend([
             f'  <g transform="translate({360*i+26} 0)">',
-            f'    <text y="38">{engine}</text>',
-            f'    <text class="factor" y="115">{speedup}<tspan dx="6" fill="#ff3042">×</tspan></text>',
+            f'    <text y="38">{engine} · {samples} samples</text>',
+            f'    <text class="factor" y="115">{value}<tspan dx="10" fill="#ff3042" font-size="42">{unit}</tspan></text>',
             f'    <text class="job" y="154">{escape(title)}</text>',
-            f'    <text class="before" y="197">Before<tspan x="308" text-anchor="end">{before}</tspan></text>',
-            f'    <rect y="206" width="{308*baseline:.2f}" height="10" fill="url(#stripes)"/>',
-            f'    <text y="242">After<tspan x="308" text-anchor="end">{after}</tspan></text>',
-            '    <rect y="251" width="308" height="10" fill="#302d2d"/>',
-            f'    <rect y="251" width="{308*updated:.2f}" height="10" fill="#ff3042"/>',
             '  </g>',
         ])
     return {"README.md": [*markdown, ""], "site/index.html": html, "site/benchmarks.svg": svg}
@@ -102,12 +91,12 @@ def shared_workloads():
 def engine_tables(shared):
     data = shared.copy()
     html, markdown = [], []
-    for context, size, pairs, cases in shared_workloads():
+    for context, size, samples, cases in shared_workloads():
         summary = f"{context} · {size}"
         opened = "" if html else " open"
         html.extend([
             f'      <details{opened}>',
-            f'        <summary>{summary} <small>{pairs} pairs per engine</small></summary>',
+            f'        <summary>{summary} <small>{samples} samples per engine</small></summary>',
             f'        <table class="shared" aria-label="{summary}">',
             '          <thead>',
             '            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>',
@@ -115,7 +104,7 @@ def engine_tables(shared):
             '          <tbody>',
         ])
         markdown.extend([
-            "", f"| {context} · {pairs} pairs | SQLite | PostgreSQL | MySQL |",
+            "", f"| {context} · {samples} samples | SQLite | PostgreSQL | MySQL |",
             "| --- | ---: | ---: | ---: |",
         ])
         for title, keys in cases:
@@ -126,15 +115,11 @@ def engine_tables(shared):
             cells = [title]
             for engine, key in zip(ENGINES, keys):
                 row = data.pop(key)
-                if int(row["pairs"]) != pairs:
-                    raise ValueError(f"expected {pairs} pairs for {key}")
-                before, after, unit, speedup = timings(row)
-                times = f"{before} → {after} {unit}"
-                cells.append(f"**{speedup}×**<br>{times}")
-                html.append(
-                    f'              <td data-label="{engine}" data-before="{before} {unit}" '
-                    f'data-after="{after} {unit}">{speedup}×<small>{times}</small></td>'
-                )
+                if int(row["samples"]) != samples:
+                    raise ValueError(f"expected {samples} samples for {key}")
+                value, unit = timing(row)
+                cells.append(f"{value} {unit}")
+                html.append(f'              <td data-label="{engine}">{value} {unit}</td>')
             markdown.append("| " + " | ".join(cells) + " |")
             html.append('            </tr>')
         html.extend(['          </tbody>', '        </table>', '      </details>'])

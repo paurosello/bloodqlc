@@ -1,4 +1,4 @@
-"""Run paired release builds of the Authors and AnomalyCo SQLite benchmarks."""
+"""Run release builds of the Authors and AnomalyCo SQLite benchmarks."""
 import argparse
 import csv
 import os
@@ -16,7 +16,6 @@ HERE = Path(__file__).resolve().parent
 SUITES = {"session": [], "first": ["--first"], "portable": ["--portable"],
           "memory": [], "file": ["--files"]}
 STUDY = ("memory", "file")
-VERSIONS = ("before", "after")
 AUTHORS = ("Scalar", "Lookup", "Page32", "Scan1024", "Update", "Insert")
 PROJECTS = {
     "Crypt": ("Revision", "AccountExists", "AccountAddress", "ThreadExists", "MessageRid",
@@ -132,21 +131,21 @@ def samples(path, suite, reverse, study_checks):
     return {key: tuple(map(statistics.median, zip(*values))) for key, values in times.items()}
 
 
-def raw_name(suite, version, pair):
-    return f"{suite}-{version}-{pair:03}.csv"
+def raw_name(suite, run):
+    return f"{suite}-{run:03}.csv"
 
 
 def replay_counts(folder):
     counts = {}
     for suite in SUITES:
         found = {p.name for p in folder.glob(f"{suite}-*.csv")}
-        count = len(found) // 2
-        expected = {raw_name(suite, v, i) for i in range(count) for v in VERSIONS}
+        count = len(found)
+        expected = {raw_name(suite, i) for i in range(count)}
         if found != expected:
-            raise ValueError(f"{folder}: incomplete or misnumbered {suite} pairs")
+            raise ValueError(f"{folder}: incomplete or misnumbered {suite} runs")
         counts[suite] = count
     if not any(counts.values()):
-        raise ValueError(f"{folder}: no paired samples")
+        raise ValueError(f"{folder}: no samples")
     return counts
 
 
@@ -164,27 +163,19 @@ def compare(folder, counts, binaries=None):
         report = Path(tmp) / "processes.csv"
         with report.open("w", newline="") as stream:
             writer = csv.writer(stream, lineterminator="\n")
-            writer.writerow(["suite", "case", "route", "pair", "before_ns", "before_allocs",
-                             "after_ns", "after_allocs"])
+            writer.writerow(["suite", "case", "route", "run", "elapsed_ns", "allocs"])
             for i in range(max(counts.values())):
-                # Balance which binary runs first independently of workload order.
                 reverse = i % 4 in (1, 2)
                 for suite in reversed(SUITES) if i % 2 else SUITES:
                     if i >= counts.get(suite, 0):
                         continue
-                    results = {}
-                    for version in reversed(VERSIONS) if i % 2 else VERSIONS:
-                        raw = folder / raw_name(suite, version, i)
-                        if binaries:
-                            pending = Path(tmp) / raw.name
-                            record(binaries[suite, version], suite, reverse, pending)
-                            pending.rename(raw)
-                        results[version] = samples(raw, suite, reverse, study_checks)
-                    before, after = results["before"], results["after"]
-                    if before.keys() != after.keys():
-                        raise ValueError(f"{suite} pair {i}: different workloads")
-                    for key, values in before.items():
-                        writer.writerow([suite, *key, i, *values, *after[key]])
+                    raw = folder / raw_name(suite, i)
+                    if binaries:
+                        pending = Path(tmp) / raw.name
+                        record(binaries[suite], suite, reverse, pending)
+                        pending.rename(raw)
+                    for key, values in samples(raw, suite, reverse, study_checks).items():
+                        writer.writerow([suite, *key, i, *values])
         report.replace(folder / report.name)
 
 
@@ -197,42 +188,34 @@ def executable(name):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
-        "Default: two pairs per available suite. With explicit counts, only selected suites run. "
+        "Default: two runs per available suite. With explicit counts, only selected suites run. "
         "Pass DIR/processes.csv to benchmarks/summarize.py for the summary table."))
-    parser.add_argument("before", nargs="?", type=executable, help="baseline compare.main executable")
-    parser.add_argument("after", nargs="?", type=executable, help="candidate compare.main executable")
-    parser.add_argument("--study-before", type=executable, help="baseline study.main executable")
-    parser.add_argument("--study-after", type=executable, help="candidate study.main executable")
+    parser.add_argument("authors", nargs="?", type=executable, help="compare.main executable")
+    parser.add_argument("--study", type=executable, help="study.main executable")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--out", type=Path, metavar="DIR", help="new or empty directory for raw files")
     mode.add_argument("--replay", type=Path, metavar="DIR", help="rebuild processes.csv from raw files")
     for suite in SUITES:
-        parser.add_argument("--" + suite, metavar="N", type=int, help=f"even number of {suite} pairs")
+        parser.add_argument("--" + suite, metavar="N", type=int, help=f"even number of {suite} runs")
     args = parser.parse_args()
     counts = {s: getattr(args, s) for s in SUITES if getattr(args, s) is not None}
     if args.replay:
-        if counts or args.before or args.after or args.study_before or args.study_after:
+        if counts or args.authors or args.study:
             parser.error("--replay takes only a directory")
         compare(args.replay, replay_counts(args.replay))
         return
-    if not args.before or not args.after:
-        parser.error("provide both Authors executables")
-    if bool(args.study_before) != bool(args.study_after):
-        parser.error("provide both study executables")
+    if not args.authors:
+        parser.error("provide the Authors executable")
     if not counts:
-        counts = {s: 2 for s in SUITES if s not in STUDY or args.study_before}
+        counts = {s: 2 for s in SUITES if s not in STUDY or args.study}
     if not any(counts.values()) or any(n < 0 or n % 2 for n in counts.values()):
-        parser.error("select at least one suite with a positive even pair count")
+        parser.error("select at least one suite with a positive even run count")
     if any(counts.get(s) for s in STUDY):
-        if not args.study_before:
-            parser.error("--memory and --file require --study-before and --study-after")
+        if not args.study:
+            parser.error("--memory and --file require --study")
         if not (HERE / "anomalyco/schemas/crypt.sql").is_file():
             parser.error("run benchmarks/anomalyco/prepare.sh to stage the study schema")
-    binaries = {}
-    for suite in counts:
-        prefix = "study_" if suite in STUDY else ""
-        for version in VERSIONS:
-            binaries[suite, version] = getattr(args, prefix + version)
+    binaries = {s: args.study if s in STUDY else args.authors for s in counts}
     args.out.mkdir(parents=True, exist_ok=True)
     if any(args.out.iterdir()):
         parser.error(f"{args.out} is not empty. Use --replay to read existing samples.")

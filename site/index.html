@@ -145,34 +145,27 @@
         <a href="#crypt">Crypt case study ↓</a>
       </div>
       <p>
-        Each speedup compares median times with the
-        <a href="https://github.com/paurosello/bloodqlc/commit/2019814">2019814 baseline</a> on Apple silicon.
+        Median times for three workloads on Apple silicon with Blood 0.0.24 release builds.
       </p>
       <div class="highlights">
 <!-- highlights:start -->
         <figure>
-          <figcaption>SQLite <small>Faster in 24/24 pairs</small></figcaption>
-          <div class="factor">17.16<span>×</span></div>
+          <figcaption>SQLite <small>24 samples</small></figcaption>
+          <div class="factor">3.13<span>µs</span></div>
           <h3>Read 257 integer pairs</h3>
           <p>The session stops scanning as soon as it reaches the row limit.</p>
-          <div class="timing">Before <i style="--relative:1.0000"></i>53.64 µs</div>
-          <div class="timing">After <i style="--relative:0.0583"></i>3.13 µs</div>
         </figure>
         <figure>
-          <figcaption>PostgreSQL <small>Faster in 40/40 pairs</small></figcaption>
-          <div class="factor">7.52<span>×</span></div>
+          <figcaption>PostgreSQL <small>40 samples</small></figcaption>
+          <div class="factor">9.03<span>ms</span></div>
           <h3>Generate 1,000 lookups</h3>
           <p>The compiler indexes table and column names across 1,000 tables.</p>
-          <div class="timing">Before <i style="--relative:1.0000"></i>67.86 ms</div>
-          <div class="timing">After <i style="--relative:0.1330"></i>9.03 ms</div>
         </figure>
         <figure>
-          <figcaption>MySQL <small>Faster in 128/128 pairs</small></figcaption>
-          <div class="factor">3.33<span>×</span></div>
+          <figcaption>MySQL <small>128 samples</small></figcaption>
+          <div class="factor">14.42<span>ms</span></div>
           <h3>Insert 31 products</h3>
           <p>The live test batches four rows per statement. The default is one.</p>
-          <div class="timing">Before <i style="--relative:1.0000"></i>48.06 ms</div>
-          <div class="timing">After <i style="--relative:0.3000"></i>14.42 ms</div>
         </figure>
 <!-- highlights:end -->
       </div>
@@ -186,14 +179,11 @@
         </div>
       </div>
       <p>
-        The largest gains came from compiling large schemas. The query checks show smaller
-        changes in both directions. Times show
-        <a href="https://github.com/paurosello/bloodqlc/commit/2019814">2019814</a> →
-        <a href="https://github.com/paurosello/bloodqlc/commit/378748a">378748a</a>. Above 1× means faster.
+        Each cell shows the median time for one compiler command or one generated query call.
       </p>
 <!-- measurements:start -->
       <details open>
-        <summary>1,000 tables · 1,000 lookups <small>40 pairs per engine</small></summary>
+        <summary>1,000 tables · 1,000 lookups <small>40 samples per engine</small></summary>
         <table class="shared" aria-label="1,000 tables · 1,000 lookups">
           <thead>
             <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
@@ -201,27 +191,27 @@
           <tbody>
             <tr>
               <th scope="row">Compile 1,000 lookups</th>
-              <td data-label="SQLite" data-before="479.44 ms" data-after="424.39 ms">1.13×<small>479.44 → 424.39 ms</small></td>
-              <td data-label="PostgreSQL" data-before="57.73 ms" data-after="6.53 ms">8.84×<small>57.73 → 6.53 ms</small></td>
-              <td data-label="MySQL" data-before="57.75 ms" data-after="6.60 ms">8.75×<small>57.75 → 6.60 ms</small></td>
+              <td data-label="SQLite">424.39 ms</td>
+              <td data-label="PostgreSQL">6.53 ms</td>
+              <td data-label="MySQL">6.60 ms</td>
             </tr>
             <tr>
               <th scope="row">Generate 1,000 lookups</th>
-              <td data-label="SQLite" data-before="487.99 ms" data-after="425.78 ms">1.15×<small>487.99 → 425.78 ms</small></td>
-              <td data-label="PostgreSQL" data-before="67.86 ms" data-after="9.03 ms">7.52×<small>67.86 → 9.03 ms</small></td>
-              <td data-label="MySQL" data-before="68.52 ms" data-after="9.20 ms">7.45×<small>68.52 → 9.20 ms</small></td>
+              <td data-label="SQLite">425.78 ms</td>
+              <td data-label="PostgreSQL">9.03 ms</td>
+              <td data-label="MySQL">9.20 ms</td>
             </tr>
             <tr>
               <th scope="row">Diff 1,000 lookups</th>
-              <td data-label="SQLite" data-before="488.03 ms" data-after="424.86 ms">1.15×<small>488.03 → 424.86 ms</small></td>
-              <td data-label="PostgreSQL" data-before="67.68 ms" data-after="9.03 ms">7.50×<small>67.68 → 9.03 ms</small></td>
-              <td data-label="MySQL" data-before="67.85 ms" data-after="9.03 ms">7.51×<small>67.85 → 9.03 ms</small></td>
+              <td data-label="SQLite">424.86 ms</td>
+              <td data-label="PostgreSQL">9.03 ms</td>
+              <td data-label="MySQL">9.03 ms</td>
             </tr>
           </tbody>
         </table>
       </details>
       <details>
-        <summary>1 table · 600 queries <small>40 pairs per engine</small></summary>
+        <summary>1 table · 600 queries <small>40 samples per engine</small></summary>
         <table class="shared" aria-label="1 table · 600 queries">
           <thead>
             <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
@@ -229,27 +219,27 @@
           <tbody>
             <tr>
               <th scope="row">Compile 600 queries</th>
-              <td data-label="SQLite" data-before="7.74 ms" data-after="6.41 ms">1.21×<small>7.74 → 6.41 ms</small></td>
-              <td data-label="PostgreSQL" data-before="6.00 ms" data-after="4.65 ms">1.29×<small>6.00 → 4.65 ms</small></td>
-              <td data-label="MySQL" data-before="5.95 ms" data-after="4.52 ms">1.32×<small>5.95 → 4.52 ms</small></td>
+              <td data-label="SQLite">6.41 ms</td>
+              <td data-label="PostgreSQL">4.65 ms</td>
+              <td data-label="MySQL">4.52 ms</td>
             </tr>
             <tr>
               <th scope="row">Generate 600 queries</th>
-              <td data-label="SQLite" data-before="9.68 ms" data-after="7.13 ms">1.36×<small>9.68 → 7.13 ms</small></td>
-              <td data-label="PostgreSQL" data-before="7.92 ms" data-after="5.59 ms">1.42×<small>7.92 → 5.59 ms</small></td>
-              <td data-label="MySQL" data-before="7.93 ms" data-after="5.60 ms">1.42×<small>7.93 → 5.60 ms</small></td>
+              <td data-label="SQLite">7.13 ms</td>
+              <td data-label="PostgreSQL">5.59 ms</td>
+              <td data-label="MySQL">5.60 ms</td>
             </tr>
             <tr>
               <th scope="row">Diff 600 queries</th>
-              <td data-label="SQLite" data-before="9.55 ms" data-after="7.29 ms">1.31×<small>9.55 → 7.29 ms</small></td>
-              <td data-label="PostgreSQL" data-before="8.01 ms" data-after="5.51 ms">1.46×<small>8.01 → 5.51 ms</small></td>
-              <td data-label="MySQL" data-before="7.99 ms" data-after="5.62 ms">1.42×<small>7.99 → 5.62 ms</small></td>
+              <td data-label="SQLite">7.29 ms</td>
+              <td data-label="PostgreSQL">5.51 ms</td>
+              <td data-label="MySQL">5.62 ms</td>
             </tr>
           </tbody>
         </table>
       </details>
       <details>
-        <summary>Query checks · 1,024 authors <small>64 pairs per engine</small></summary>
+        <summary>Query checks · 1,024 authors <small>64 samples per engine</small></summary>
         <table class="shared" aria-label="Query checks · 1,024 authors">
           <thead>
             <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
@@ -257,48 +247,46 @@
           <tbody>
             <tr>
               <th scope="row">Look up one name</th>
-              <td data-label="SQLite" data-before="3.06 µs" data-after="3.06 µs">1.00×<small>3.06 → 3.06 µs</small></td>
-              <td data-label="PostgreSQL" data-before="110.00 µs" data-after="111.27 µs">0.99×<small>110.00 → 111.27 µs</small></td>
-              <td data-label="MySQL" data-before="186.63 µs" data-after="187.87 µs">0.99×<small>186.63 → 187.87 µs</small></td>
+              <td data-label="SQLite">3.06 µs</td>
+              <td data-label="PostgreSQL">111.27 µs</td>
+              <td data-label="MySQL">187.87 µs</td>
             </tr>
             <tr>
               <th scope="row">Page through 32 names</th>
-              <td data-label="SQLite" data-before="17.78 µs" data-after="17.78 µs">1.00×<small>17.78 → 17.78 µs</small></td>
-              <td data-label="PostgreSQL" data-before="143.15 µs" data-after="142.80 µs">1.00×<small>143.15 → 142.80 µs</small></td>
-              <td data-label="MySQL" data-before="228.39 µs" data-after="225.48 µs">1.01×<small>228.39 → 225.48 µs</small></td>
+              <td data-label="SQLite">17.78 µs</td>
+              <td data-label="PostgreSQL">142.80 µs</td>
+              <td data-label="MySQL">225.48 µs</td>
             </tr>
             <tr>
               <th scope="row">Scan 1,024 names</th>
-              <td data-label="SQLite" data-before="112.70 µs" data-after="112.89 µs">1.00×<small>112.70 → 112.89 µs</small></td>
-              <td data-label="PostgreSQL" data-before="421.86 µs" data-after="420.71 µs">1.00×<small>421.86 → 420.71 µs</small></td>
-              <td data-label="MySQL" data-before="1.26 ms" data-after="1.29 ms">0.98×<small>1.26 → 1.29 ms</small></td>
+              <td data-label="SQLite">112.89 µs</td>
+              <td data-label="PostgreSQL">420.71 µs</td>
+              <td data-label="MySQL">1.29 ms</td>
             </tr>
             <tr>
               <th scope="row">Update one author</th>
-              <td data-label="SQLite" data-before="7.29 µs" data-after="7.22 µs">1.01×<small>7.29 → 7.22 µs</small></td>
-              <td data-label="PostgreSQL" data-before="99.16 µs" data-after="99.02 µs">1.00×<small>99.16 → 99.02 µs</small></td>
-              <td data-label="MySQL" data-before="149.12 µs" data-after="156.28 µs">0.95×<small>149.12 → 156.28 µs</small></td>
+              <td data-label="SQLite">7.22 µs</td>
+              <td data-label="PostgreSQL">99.02 µs</td>
+              <td data-label="MySQL">156.28 µs</td>
             </tr>
             <tr>
               <th scope="row">Insert one author</th>
-              <td data-label="SQLite" data-before="5.31 µs" data-after="5.29 µs">1.00×<small>5.31 → 5.29 µs</small></td>
-              <td data-label="PostgreSQL" data-before="88.41 µs" data-after="86.56 µs">1.02×<small>88.41 → 86.56 µs</small></td>
-              <td data-label="MySQL" data-before="149.48 µs" data-after="152.19 µs">0.98×<small>149.48 → 152.19 µs</small></td>
+              <td data-label="SQLite">5.29 µs</td>
+              <td data-label="PostgreSQL">86.56 µs</td>
+              <td data-label="MySQL">152.19 µs</td>
             </tr>
             <tr>
               <th scope="row">Insert 32 authors</th>
-              <td data-label="SQLite" data-before="79.53 µs" data-after="79.18 µs">1.00×<small>79.53 → 79.18 µs</small></td>
-              <td data-label="PostgreSQL" data-before="233.49 µs" data-after="233.80 µs">1.00×<small>233.49 → 233.80 µs</small></td>
-              <td data-label="MySQL" data-before="4.87 ms" data-after="4.80 ms">1.01×<small>4.87 → 4.80 ms</small></td>
+              <td data-label="SQLite">79.18 µs</td>
+              <td data-label="PostgreSQL">233.80 µs</td>
+              <td data-label="MySQL">4.80 ms</td>
             </tr>
           </tbody>
         </table>
       </details>
 <!-- measurements:end -->
       <p class="bench-note">
-        We used Blood 0.0.24 release builds. The two versions generated identical
-        code for five of the six query checks. Only the batch helper changed. SQLite ran
-        in memory. PostgreSQL and MySQL timings include local network time.
+        SQLite ran in memory. PostgreSQL and MySQL query times include local network time.
       </p>
       <div class="bench-links">
         <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks#reproduce-all-engines">Reproduce the runs ↗</a>

@@ -1,12 +1,12 @@
 # BloodQLC benchmarks
 
-The [shared suite](shared/) measures identical work on SQLite, PostgreSQL and MySQL. The [main table](../README.md#benchmarks) shows three compiler commands on two projects and six query workloads. Each speedup compares two BloodQLC versions on the same engine. The [full results](shared/results.csv) include medians, faster-pair counts, variation and allocation data.
+The [shared suite](shared/) measures identical work on SQLite, PostgreSQL and MySQL. The [main table](../README.md#benchmarks) shows three compiler commands on two projects and six query workloads. The [full results](shared/results.csv) include medians, sample counts and allocation data.
 
 Separate studies cover [engine-specific queries](engines/README.md), [14 compiler projects](compiler/README.md), [SQLite sessions](engines/sessions.csv) and [Crypt’s mail store](anomalyco/README.md#crypt-with-bloodqlc).
 
 ## Reproduce all engines
 
-Start with a full Git clone, Blood 0.0.28, Clang 16 or newer, Python 3.9 or newer, and a POSIX shell. Both compiler builds use the current checkout's locked Blood packages. The first run may download them. There are no Python dependencies outside the standard library. The published timings used Blood 0.0.24, so compare fresh runs separately.
+Start with a Git clone, Blood 0.0.28, Clang 16 or newer, Python 3.9 or newer, and a POSIX shell. The compiler build uses the current checkout's locked Blood packages. The first run may download them. There are no Python dependencies outside the standard library. The published timings used Blood 0.0.24, so compare fresh runs separately.
 
 ```sh
 git clone https://github.com/paurosello/bloodqlc.git
@@ -14,7 +14,7 @@ cd bloodqlc
 sh benchmarks/reproduce.sh
 ```
 
-This short run builds the [baseline](https://github.com/paurosello/bloodqlc/commit/2019814) and the local checkout in separate directories. It runs two pairs per compiler command on all three dialects and two pairs per SQLite query. The script prints a new directory under `benchmarks/local` containing raw samples, version information and a summary. Use `--out PATH` for a new directory elsewhere.
+This short run builds the local checkout in a temporary directory. It runs two samples per compiler command on all three dialects and two samples per SQLite query. The script prints a new directory under `benchmarks/local` containing raw samples, version information and a summary. Use `--out PATH` for a new directory elsewhere.
 
 To reproduce the shared table, start a local Docker daemon and run the following commands. The script uses the locally installed images and removes its disposable databases on exit.
 
@@ -37,7 +37,7 @@ sh benchmarks/reproduce.sh --full --live
 | Option | What it adds |
 | --- | --- |
 | `--live` | PostgreSQL and MySQL queries on random loopback ports. Use a trusted development machine because the [fixture credentials](../tests/docker/README.md) are public. |
-| `--full` | The published repetition counts, including 64 shared query pairs and 40 compiler pairs. |
+| `--full` | The published repetition counts, including 64 shared query samples and 40 compiler runs. |
 | `--specialized` | The original 14 compiler projects, client probes and SQLite studies. Combine with `--live` for the engine-specific PostgreSQL and MySQL queries. |
 | `--sessions` | Authors, Crypt and TodoBackend. Requires curl and the system SQLite development files. The [preparation script](anomalyco/prepare.sh) verifies pinned sources. |
 
@@ -51,11 +51,11 @@ The [raw samples](samples.zip) contain CSV data only. Recompute all five reports
 sh benchmarks/verify.sh
 ```
 
-The [summarizer](summarize.py) checks that the shared workloads use the same sizes, call counts and checksums, and that each pair ran in the expected order. The [SQLite replay driver](sessions.py) validates route order and checksums, including independently calibrated batches. Run `python3 benchmarks/publish.py` after updating the CSVs to refresh the website, README tables and [highlight chart](../site/benchmarks.svg). The Pages workflow checks these outputs before deployment.
+The [summarizer](summarize.py) checks that the shared workloads use the same sizes, call counts and checksums, and that each workload has a complete sequence of rounds. The [SQLite replay driver](sessions.py) validates route order and checksums, including independently calibrated batches. Run `python3 benchmarks/publish.py` after updating the CSVs to refresh the website, README tables and [highlight chart](../site/benchmarks.svg). The Pages workflow checks these outputs before deployment.
 
 ## Archived SQLite comparisons
 
-The [earlier SQLite comparison](performance/README.md) and the tables below describe archived runs. SQLite generates only a direct session by default. The benchmark configurations explicitly enable portable output for controls.
+The [SQLite control studies](performance/README.md) and the tables below describe archived runs. SQLite generates only a direct session by default. The benchmark configurations explicitly enable portable output for controls.
 
 The [Crypt and TodoBackend study](anomalyco/README.md) measures real upstream functions and two BloodQLC ports. The session reached 2× on 6 of 20 file-backed workloads. It won all eight TodoBackend cases and lost five Crypt cases, including all four writes. The [file](anomalyco/file/) and [memory](anomalyco/memory/) reports include a control that keeps the upstream engine.
 

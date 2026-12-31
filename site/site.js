@@ -74,33 +74,13 @@ document.querySelectorAll('[data-copy]').forEach((button) => {
 })
 const filters = document.querySelector('#benchmarks .filters')
 const engines = filters.querySelectorAll('button')
-const overviews = document.querySelectorAll('#benchmarks .shared')
-function engineTable(overview, index) {
-  if (!index) return overview
-  const table = overview.cloneNode(true)
-  table.classList.remove('shared')
-  table.setAttribute('aria-label', engines[index].textContent + ' · ' + overview.getAttribute('aria-label'))
-  const labels = ['Before', 'After', 'Speedup']
-  labels.forEach((label, i) => (table.rows[0].cells[i + 1].textContent = label))
-  for (const row of table.tBodies[0].rows) {
-    const source = row.cells[index]
-    const { before, after } = source.dataset
-    const values = [before, after, source.firstChild.textContent]
-    const max = Math.max(parseFloat(before), parseFloat(after))
-    values.forEach((value, i) => {
-      const cell = row.cells[i + 1]
-      cell.dataset.label = labels[i]
-      cell.textContent = value
-      if (i < 2) cell.style.setProperty('--relative', parseFloat(value) / max)
-    })
-  }
-  return table
-}
 engines.forEach((button, index) => {
   button.onclick = () => {
     engines.forEach((item) => item.setAttribute('aria-pressed', item === button))
-    document.querySelectorAll('#benchmarks table').forEach((table, i) => {
-      table.replaceWith(engineTable(overviews[i], index))
+    document.querySelectorAll('#benchmarks .shared tr').forEach((row) => {
+      for (const cell of row.cells) {
+        cell.hidden = index !== 0 && cell.cellIndex !== 0 && cell.cellIndex !== index
+      }
     })
   }
 })

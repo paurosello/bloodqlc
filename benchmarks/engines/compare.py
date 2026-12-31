@@ -1,12 +1,10 @@
-"""Compare the code produced by two bloodqlc binaries in fresh release processes."""
+"""Measure generated code in fresh release processes."""
 import argparse
 import csv
 import shutil
-import statistics
 import subprocess
 import sys
 import tempfile
-from collections import defaultdict
 from pathlib import Path
 
 
@@ -21,7 +19,7 @@ SUITES = {
 COLUMNS = ["elapsed_ns", "allocations", "bytes"]
 
 
-def build(root, compiler, suite, candidate):
+def build(root, compiler, suite, grouped):
     root.mkdir()
     folder, entry = SUITES[suite]
     source = REPO / folder
@@ -31,10 +29,8 @@ def build(root, compiler, suite, candidate):
     if suite in ("sqlite", "copy"):
         shutil.copy(source / "schema.sql", root)
         shutil.copy(HERE / "sqlite.sql", root / "queries.sql")
-        # Grouping is a separate option comparison, never enabled for the
-        # default session results. Use the same compiler twice for --suite copy.
         options = "out: db, package: session_tests.db"
-        if suite == "copy" and candidate:
+        if suite == "copy" and grouped:
             options += ", copyfrom_rows: 4"
         (root / "sqlc.yaml").write_text(f"""version: "2"
 sql:
@@ -73,50 +69,32 @@ def sample(root, suite):
 
 def compare(args, suite, writer):
     with tempfile.TemporaryDirectory(prefix="bloodqlc-") as tmp:
-        dirs = [Path(tmp) / s for s in ("before", "after")]
-        for compiler, root in zip((args.before, args.after), dirs):
-            build(root, compiler.resolve(), suite, root == dirs[1])
+        variants = ("copy", "copy-grouped") if suite == "copy" else (suite,)
+        for variant in variants:
+            build(Path(tmp) / variant, args.compiler.resolve(), suite, variant == "copy-grouped")
         reference = None
-        values = defaultdict(list)
-        for pair in range(args.pairs):
-            trials = [None, None]
-            for i in (pair % 2, 1 - pair % 2):
-                trials[i] = sample(dirs[i], suite)
-                checks = {key: row[:2] for key, row in trials[i].items()}
+        for run in range(args.runs):
+            for variant in reversed(variants) if run % 2 else variants:
+                rows = sample(Path(tmp) / variant, suite)
+                checks = {key: row[:2] for key, row in rows.items()}
                 if reference is None:
                     reference = checks
                 if checks != reference:
-                    raise ValueError(f"mismatched {suite} operations or checksums in {dirs[i]}")
-            per_process = defaultdict(list)
-            for key, (count, checksum, *a) in trials[0].items():
-                work, size, rnd = key
-                times = a + trials[1][key][2:]
-                writer.writerow([suite, work, size, pair, rnd, count, checksum, *times])
-                if rnd:  # Exclude warm-up from the report, retain it in the CSV.
-                    per_process[work, size].append([v / count for v in times])
-            for key, samples in per_process.items():
-                if len(samples) != 5:
-                    raise ValueError(f"incomplete rounds for {key}")
-                values[key].append(list(map(statistics.median, zip(*samples))))
-            sys.stdout.flush()
-        for (work, size), medians in values.items():
-            a, alloc_a, _, b, alloc_b, _ = map(statistics.median, zip(*medians))
-            print(f"{suite:8} {work:12} {size:5} {a:10.1f} -> {b:10.1f} ns  "
-                  f"{a/b:5.2f}x  allocations {alloc_a:.2f} -> {alloc_b:.2f}", file=sys.stderr)
+                    raise ValueError(f"mismatched {suite} operations or checksums")
+                for (work, size, rnd), values in rows.items():
+                    writer.writerow([variant, work, size, run, rnd, *values])
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", type=Path)
-    parser.add_argument("after", type=Path)
-    parser.add_argument("--pairs", type=int, default=6)
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--runs", type=int, default=6)
     parser.add_argument("--suite", choices=SUITES, action="append")
     args = parser.parse_args()
-    if args.pairs < 2 or args.pairs % 2:
-        parser.error("--pairs must be positive and even")
+    if args.runs < 2 or args.runs % 2:
+        parser.error("--runs must be positive and even")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["suite", "work", "size", "pair", "round", "iterations", "checksum",
-                     *(f"{v}_{c}" for v in ("before", "after") for c in COLUMNS)])
+    writer.writerow(["suite", "work", "size", "run", "round", "iterations", "checksum", *COLUMNS])
     for suite in args.suite or ("portable", "sqlite"):
         compare(args, suite, writer)
 

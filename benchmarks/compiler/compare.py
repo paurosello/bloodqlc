@@ -130,32 +130,25 @@ def run(binary, command, root):
 
 
 def compare(args, writer, case, engine, schema, queries, jobs=1):
-    binaries = [args.before.resolve(), args.after.resolve()]
+    binary = args.compiler.resolve()
     with tempfile.TemporaryDirectory(prefix="bloodqlc-") as tmp:
-        dirs = [Path(tmp) / s for s in ("before", "after")]
-        for binary, root in zip(binaries, dirs):
-            fixture(root, engine, schema, queries, jobs, portable=case.startswith("shared-"))
-            for cmd in ("compile", "generate", "diff"):
-                run(binary, cmd, root)
-        # Repeated generation includes the unchanged-file check. Each binary
-        # sees its own outputs even across generator template changes.
+        root = Path(tmp) / "project"
+        fixture(root, engine, schema, queries, jobs, portable=case.startswith("shared-"))
+        for cmd in ("compile", "generate", "diff"):
+            run(binary, cmd, root)
         for command in (args.command or ("compile", "generate")):
-            times = [[], []]
+            times = []
             for i in range(args.runs):
-                for b in (i % 2, 1 - i % 2):
-                    times[b].append(run(binaries[b], command, dirs[b]))
-                writer.writerow([case, command, i, times[0][-1], times[1][-1]])
-            a, b = map(statistics.median, times)
-            print(f"{case:10} {command:8} {a/1e6:9.2f} {b/1e6:9.2f} ms  {a/b:6.2f}x", file=sys.stderr)
-        for binary, root in zip(binaries, dirs):
-            run(binary, "diff", root)
+                times.append(run(binary, command, root))
+                writer.writerow([case, command, i, times[-1]])
+            print(f"{case:10} {command:8} {statistics.median(times)/1e6:9.2f} ms", file=sys.stderr)
+        run(binary, "diff", root)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("before", type=Path)
-    parser.add_argument("after", type=Path)
-    parser.add_argument("--runs", type=int, default=10, help="even number of pairs per case")
+    parser.add_argument("compiler", type=Path)
+    parser.add_argument("--runs", type=int, default=10, help="runs per case")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--shared", action="store_true", help="use both shared projects on every engine")
     specialized = list(cases())
@@ -163,10 +156,10 @@ def main():
     group.add_argument("--case", choices=[case[0] for case in specialized + shared], action="append")
     parser.add_argument("--command", choices=["compile", "generate", "diff"], action="append")
     args = parser.parse_args()
-    if args.runs < 2 or args.runs % 2:
-        parser.error("--runs must be positive and even")
+    if args.runs < 2:
+        parser.error("--runs must be at least two")
     writer = csv.writer(sys.stdout, lineterminator="\n")
-    writer.writerow(["case", "command", "pair", "before_ns", "after_ns"])
+    writer.writerow(["case", "command", "run", "elapsed_ns"])
     selected = shared if args.shared else specialized
     for case in (specialized + shared if args.case else selected):
         if not args.case or case[0] in args.case:

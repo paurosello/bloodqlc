@@ -7,7 +7,7 @@ blood build --release study.main -o ./study
 ./probe/run.sh
 ```
 
-To inspect an earlier build, pass its absolute path as the only argument. The script runs a single full `--files` process and prints the path to its separate diagnostic directory under `local/`. Recompute the summary with `python3 probe/report.py local/probe.XXXXXX/trace.csv` using that directory. The raw file interleaves sync events and study CSV rows.
+If the study executable is elsewhere, pass its absolute path as the only argument. The script runs a single full `--files` process and prints the path to its separate diagnostic directory under `local/`. Recompute the summary with `python3 probe/report.py local/probe.XXXXXX/trace.csv` using that directory. The raw file interleaves sync events and study CSV rows.
 
 The script sets `DYLD_INSERT_LIBRARIES` only for this local executable. The probe calls the original `fsync`, `fcntl(F_BARRIERFSYNC)` and `fcntl(F_FULLFSYNC)` operations and records their elapsed time on Crypt files. It leaves the database settings intact. The arm64 tail branches forward unrelated variadic commands unchanged. Use a local build that allows dyld interposition. If the trace is missing, the report fails.
 

@@ -25,23 +25,19 @@ priv fn seed() -> Vec<str> needs { sql.Db } fails { sql.Error } {
     names
 }
 
-priv fn measure(work: Work, calls: u64, current: bool, names: Vec<str>)
+priv fn measure(work: Work, calls: u64, names: Vec<str>)
     -> (u64, u64, u64, u64) needs { sql.Db } fails { sql.Error } {
     let expected = names.clone()
-    let old: Vec<Vec<before.AddAuthorsParams>> = []
-    let new_rows: Vec<Vec<after.AddAuthorsParams>> = []
+    let new_rows: Vec<Vec<db.AddAuthorsParams>> = []
     if work == .Batch {
         for i in 0..calls {
-            let a: Vec<before.AddAuthorsParams> = []
-            let b: Vec<after.AddAuthorsParams> = []
+            let b: Vec<db.AddAuthorsParams> = []
             for j in 0..BATCH {
                 let id = (N+i*BATCH+j+1).to_i64()
                 let name = "Added $id"
-                a.push(before.AddAuthorsParams { id, name: name.clone() })
-                b.push(after.AddAuthorsParams { id, name: name.clone() })
+                b.push(db.AddAuthorsParams { id, name: name.clone() })
                 expected.push(move name)
             }
-            old.push(move a)
             new_rows.push(move b)
         }
     }
@@ -60,14 +56,14 @@ priv fn measure(work: Work, calls: u64, current: bool, names: Vec<str>)
             .Lookup => {
                 let index = i*37 % N
                 let id = (index+1).to_i64()
-                let name = if current { after.lookup(id)? } else { before.lookup(id)? }
+                let name = db.lookup(id)?
                 assert name == names[index]
                 sum += name.len()
             },
             .Page => {
                 let index = i*37 % (N-31)
                 let id = (index+1).to_i64()
-                let rows = if current { after.page(id)? } else { before.page(id)? }
+                let rows = db.page(id)?
                 assert rows.len() == 32
                 for j in 0..rows.len() {
                     assert rows[j] == names[index+j]
@@ -75,32 +71,24 @@ priv fn measure(work: Work, calls: u64, current: bool, names: Vec<str>)
                 }
             },
             .Scan => {
-                let rows = if current { after.scan()? } else { before.scan()? }
+                let rows = db.scan()?
                 assert rows == names
                 sum += rows.len()
             },
             .Update => {
                 let id = (i+1).to_i64()
-                let n = if current {
-                    after.rename_author(after.RenameAuthorParams { id, name: "Changed" })?
-                } else {
-                    before.rename_author(before.RenameAuthorParams { id, name: "Changed" })?
-                }
+                let n = db.rename_author(db.RenameAuthorParams { id, name: "Changed" })?
                 assert n == 1
                 sum += n.to_u64()
             },
             .Insert => {
                 let id = (N+i+1).to_i64()
-                let n = if current {
-                    after.add_author(after.AddAuthorParams { id, name: "Added" })?
-                } else {
-                    before.add_author(before.AddAuthorParams { id, name: "Added" })?
-                }
+                let n = db.add_author(db.AddAuthorParams { id, name: "Added" })?
                 assert n == 1
                 sum += n.to_u64()
             },
             .Batch => {
-                let n = if current { after.add_authors(new_rows[i])? } else { before.add_authors(old[i])? }
+                let n = db.add_authors(new_rows[i])?
                 assert n == BATCH.to_i64()
                 sum += n.to_u64()
             },
@@ -110,7 +98,7 @@ priv fn measure(work: Work, calls: u64, current: bool, names: Vec<str>)
     let count = std.perf.heap_allocs() - allocs
     let used = std.perf.heap_bytes() - bytes
     if work == .Update || work == .Insert || work == .Batch {
-        assert after.scan()? == expected
+        assert db.scan()? == expected
     }
     (elapsed, count, used, sum)
 }
@@ -118,29 +106,23 @@ priv fn measure(work: Work, calls: u64, current: bool, names: Vec<str>)
 priv fn trial(engine: str, rounds: u64, names: Vec<str>, work: Work, label: str, size: u64, calls: u64)
     needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     for round in 0..=rounds {
-        let checksum = 0u64
-        for position in 0..2u64 {
-            let current = (round+position) % 2 == 1
-            let (elapsed, count, used, sum) = if work == .Update || work == .Insert || work == .Batch {
-                let tx = sql.Db.begin(.Deferred)?
-                let sample = provide { sql.InTx(tx) } { measure(work, calls, current, names)? }
-                sql.Db.rollback(tx)?
-                assert before.scan()? == names
-                sample
-            } else {
-                measure(work, calls, current, names)?
-            }
-            if position == 0 { checksum = sum } else { assert sum == checksum }
-            let version = if current { "after" } else { "before" }
-            std.sys.Stdio.write_out("$engine,$label,$size,$round,$version,$calls,$elapsed,$count,$used,$sum\n")?
+        let (elapsed, count, used, sum) = if work == .Update || work == .Insert || work == .Batch {
+            let tx = sql.Db.begin(.Deferred)?
+            let sample = provide { sql.InTx(tx) } { measure(work, calls, names)? }
+            sql.Db.rollback(tx)?
+            assert db.scan()? == names
+            sample
+        } else {
+            measure(work, calls, names)?
         }
+        std.sys.Stdio.write_out("$engine,$label,$size,$round,$calls,$elapsed,$count,$used,$sum\n")?
     }
 }
 
 pub fn suite(engine: str, schema: str, rounds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     sql.exec_script(schema)?
     let names = seed()?
-    assert before.scan()? == names && after.scan()? == names
+    assert db.scan()? == names
     trial(engine, rounds, names, .Lookup, "lookup", 1, 64)?
     trial(engine, rounds, names, .Page, "page", 32, 32)?
     trial(engine, rounds, names, .Scan, "scan", N, 4)?

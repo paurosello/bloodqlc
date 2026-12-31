@@ -382,7 +382,7 @@ video {
 .highlights figure {
   display: grid;
   grid-template-rows: subgrid;
-  grid-row: span 6;
+  grid-row: span 4;
   margin: 0;
   min-width: 0;
   padding: clamp(18px, 2.2vw, 30px);
@@ -399,11 +399,13 @@ video {
   font-size: 17px;
 }
 .highlights .factor {
-  font: clamp(65px, 7.3vw, 100px)/1.1 Anton;
+  font: clamp(46px, 6vw, 82px)/1.1 Anton;
   letter-spacing: -0.01em;
   margin: 22px 0;
 }
 .factor span {
+  font-size: 0.55em;
+  color: var(--red);
   margin-left: 0.06em;
   vertical-align: 0.11em;
 }
@@ -415,34 +417,6 @@ video {
   font-size: 14px;
   margin: 10px 0 24px;
   text-wrap: pretty;
-}
-.timing {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  row-gap: 4px;
-  font-size: 14px;
-  color: #b6b0ad;
-}
-.timing i {
-  order: 1;
-  width: 100%;
-  height: 10px;
-  background: #292626;
-}
-.timing i::before {
-  content: '';
-  display: block;
-  width: calc(100% * var(--relative));
-  height: 100%;
-  background: repeating-linear-gradient(-60deg, #989290 0 2px, transparent 2px 5px);
-}
-.timing + .timing {
-  margin-top: 12px;
-  color: #f3efe9;
-}
-.timing + .timing i::before {
-  background: var(--red);
 }
 .benchmark details {
   border-block: var(--line);
@@ -558,9 +532,6 @@ video {
 .benchmark .shared td {
   font: 24px/1.3 Anton;
 }
-.benchmark .shared td small {
-  font: clamp(11px, 1.5vw, 13px)/1.6 Plex, monospace;
-}
 .benchmark .shared td::after {
   content: none;
 }
@@ -579,7 +550,7 @@ video {
     grid-row: auto;
     align-items: center;
   }
-  .highlights :is(h3, p, .timing) {
+  .highlights :is(h3, p) {
     grid-column: 1/-1;
   }
   .highlights figure + figure {
@@ -595,19 +566,6 @@ video {
   }
   .benchmark .highlights p {
     margin: 6px 0 14px;
-  }
-  .timing {
-    display: grid;
-    grid-template-columns: 6ch 1fr 8ch;
-    column-gap: 10px;
-    align-items: center;
-    text-align: right;
-  }
-  .timing i {
-    order: 0;
-  }
-  .timing + .timing {
-    margin-top: 4px;
   }
   .benchmark summary {
     display: grid;
@@ -667,7 +625,7 @@ video {
     width: auto;
     text-align: left;
   }
-  .benchmark .shared td {
+  .benchmark .shared td:not([hidden]) {
     font-size: 21px;
   }
 }
@@ -675,13 +633,10 @@ video {
   .benchmark .shared tbody tr:not([hidden]) {
     grid-template-columns: 1fr;
   }
-  .benchmark .shared td {
+  .benchmark .shared td:not([hidden]) {
     display: grid;
     grid-template-columns: minmax(84px, 26%) 1fr auto;
     align-items: center;
-  }
-  .benchmark .shared td small {
-    font-size: clamp(10px, 3.2vw, 13px);
   }
   header {
     flex-direction: column;

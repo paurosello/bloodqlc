@@ -3,7 +3,7 @@ namespace dialects
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error, std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     let rounds = std.num.parse_u64(args[2]) ?? 1
-    std.sys.Stdio.write_out("engine,work,rows,round,version,calls,elapsed_ns,allocs,bytes,checksum\n")?
+    std.sys.Stdio.write_out("engine,work,rows,round,calls,elapsed_ns,allocs,bytes,checksum\n")?
     let schema = std.sys.Fs.read_text("pg_schema.sql")?
     provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
         let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
@@ -24,76 +24,53 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.s
     }
 }
 
-// Round zero warms the connection, statement cache and code paths. Both
-// generated APIs use the same adapter and the same database in each pair.
-priv fn trial(engine: str, work: str, size: u64, calls: u64, rounds: u64, op: bool -> u64 fails E) needs { std.sys.Stdio } fails { E, std.sys.IoError } {
+// Round zero warms the connection, statement cache and code paths.
+priv fn trial(engine: str, work: str, size: u64, calls: u64, rounds: u64, op: () -> u64 fails E) needs { std.sys.Stdio } fails { E, std.sys.IoError } {
     for round in 0..=rounds {
-        let expected = 0u64
-        for position in 0..2u64 {
-            let after = (round+position) % 2 == 1
-            let sum = 0u64
-            let allocs = std.perf.heap_allocs()
-            let bytes = std.perf.heap_bytes()
-            let start = std.perf.now_ns()
-            for _ in 0..calls { sum += op(after)? }
-            let elapsed = std.perf.now_ns() - start
-            let count = std.perf.heap_allocs() - allocs
-            let used = std.perf.heap_bytes() - bytes
-            if position == 0 { expected = sum } else { assert expected == sum }
-            let version = if after { "after" } else { "before" }
-            std.sys.Stdio.write_out("$engine,$work,$size,$round,$version,$calls,$elapsed,$count,$used,$sum\n")?
-        }
+        let sum = 0u64
+        let allocs = std.perf.heap_allocs()
+        let bytes = std.perf.heap_bytes()
+        let start = std.perf.now_ns()
+        for _ in 0..calls { sum += op()? }
+        let elapsed = std.perf.now_ns() - start
+        let count = std.perf.heap_allocs() - allocs
+        let used = std.perf.heap_bytes() - bytes
+        std.sys.Stdio.write_out("$engine,$work,$size,$round,$calls,$elapsed,$count,$used,$sum\n")?
     }
 }
 
 priv fn postgres_cases(rounds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let labels: Vec<str> = ["one", "a,b", "quoted\"text", "日本語", "", "NULL", "longer than a short string, \\escaped!"]
     let seed = pg.ImportTicketsParams { status: .Open, labels: labels.clone() }
-    let old = old_pg.ImportTicketsParams { status: .Open, labels: labels.clone() }
     assert pg.import_tickets(Vec.filled(128, seed.clone()))? == 128
     for size in [1u64, 32, 128] {
         let ids: Vec<i64> = []
         for j in 1..=size { ids.push(j.to_i64()) }
         assert pg.list_tickets(ids)?[0].labels == labels
-        assert old_pg.list_tickets(ids)?[0].labels == labels
-        trial("pg", "read", size, 48, rounds) { after =>
+        trial("pg", "read", size, 48, rounds) { =>
             let sum = 0u64
-            if after {
-                let ts = pg.list_tickets(ids)?
-                assert ts.len() == size
-                for t in ts { sum += t.id.to_u64()+t.labels[6].len() }
-            } else {
-                let ts = old_pg.list_tickets(ids)?
-                assert ts.len() == size
-                for t in ts { sum += t.id.to_u64()+t.labels[6].len() }
-            }
+            let ts = pg.list_tickets(ids)?
+            assert ts.len() == size
+            for t in ts { sum += t.id.to_u64()+t.labels[6].len() }
             sum
         }?
     }
     sql.exec_script("UPDATE tickets SET watchers = ARRAY[21,2,-3,98,1055,2,1000,3,111111]::bigint[]")?
     let keys: Vec<i64> = []
     for i in 1..=128u64 { keys.push(i.to_i64()) }
-    trial("pg", "watchers", 128, 48, rounds) { after =>
+    trial("pg", "watchers", 128, 48, rounds) { =>
         let sum = 0u64
-        if after {
-            for item in pg.list_tickets(keys)? {
-                let .Some(ids) = item.watchers else { fail sql.Error.Decode }
-                sum += (ids[8]+ids[2]).to_u64()
-            }
-        } else {
-            for item in old_pg.list_tickets(keys)? {
-                let .Some(ids) = item.watchers else { fail sql.Error.Decode }
-                sum += (ids[8]+ids[2]).to_u64()
-            }
+        for item in pg.list_tickets(keys)? {
+            let .Some(ids) = item.watchers else { fail sql.Error.Decode }
+            sum += (ids[8]+ids[2]).to_u64()
         }
         assert sum == 128 * 111108
         sum
     }?
     for size in [1u64, 32, 127] {
         let rows = Vec.filled(size, seed.clone())
-        let before = Vec.filled(size, old.clone())
-        trial("pg", "insert", size, if size == 1 { 12 } else { 4 }, rounds) { after =>
-            let n = if after { pg.import_tickets(rows)? } else { old_pg.import_tickets(before)? }
+        trial("pg", "insert", size, if size == 1 { 12 } else { 4 }, rounds) { =>
+            let n = pg.import_tickets(rows)?
             assert n == size.to_i64()
             n.to_u64()
         }?
@@ -102,22 +79,20 @@ priv fn postgres_cases(rounds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.
 
 priv fn mysql_cases(rounds: u64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let seed = mysql.InsertProductsParams { description: "item ? '東京'", price: "30.25" }
-    let old = old_mysql.InsertProductsParams { description: "item ? '東京'", price: "30.25" }
     assert mysql.insert_products(Vec.filled(8, seed.clone()))? == 8
     for size in [1u64, 8] {
         let ids: Vec<i64> = []
         for j in 1..=size { ids.push(j.to_i64()) }
-        trial("mysql", "read", size, 36, rounds) { after =>
-            let ts = if after { mysql.get_prices(ids)? } else { old_mysql.get_prices(ids)? }
+        trial("mysql", "read", size, 36, rounds) { =>
+            let ts = mysql.get_prices(ids)?
             assert ts.len() == size && ts[size-1] == "30.25"
             ts.len()
         }?
     }
     for size in [1u64, 8, 31] {
         let rows = Vec.filled(size, seed.clone())
-        let before = Vec.filled(size, old.clone())
-        trial("mysql", "insert", size, if size == 1 { 12 } else { 4 }, rounds) { after =>
-            let n = if after { mysql.insert_products(rows)? } else { old_mysql.insert_products(before)? }
+        trial("mysql", "insert", size, if size == 1 { 12 } else { 4 }, rounds) { =>
+            let n = mysql.insert_products(rows)?
             assert n == size.to_i64()
             n.to_u64()
         }?
