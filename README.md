@@ -13,7 +13,7 @@ Give a query a name.
 SELECT * FROM authors WHERE id = ?;
 ```
 
-With the [bloodqlc skill](#use-the-agent-skill), your agent checks the SQL and runs `bloodqlc generate`. Call the result from [Blood](https://blood-lang.org/).
+Run `bloodqlc generate` yourself or ask your agent to use the [bloodqlc skill](#use-the-agent-skill). Call the result on an open [SQLite session](#sqlite-session) in [Blood](https://blood-lang.org/).
 
 ```blood
 let author = queries.get_author(1)?
@@ -22,6 +22,8 @@ let author = queries.get_author(1)?
 In the [SQLite example](examples/authors), the ID is an `i64` and the result is an [`Author`](examples/authors/db/models.blood). The schema allows a missing bio, so `author.bio` is an `Option<str>`.
 
 bloodqlc implements the local [sqlc](https://github.com/sqlc-dev/sqlc) workflow in Blood. It reads migrations and named queries, then generates models and functions. SQLite uses an in-memory catalog. PostgreSQL and MySQL use static analysis. Generation runs locally without a database server or a separate SQL compiler.
+
+Start with [authors](#run-the-sqlite-example) for a new SQLite project. If your app already owns a Crypt `sqlite.Db`, follow the [borrowed connection example](examples/crypt/README.md) to replace one helper at a time inside the caller’s transaction.
 
 ## Use the agent skill
 
@@ -39,11 +41,12 @@ To check an existing project without rewriting generated files, ask `$bloodqlc` 
 
 ## Run the SQLite example
 
-Use Blood 0.0.24. The lockfiles pin the first-party packages used by the compiler and each example. A first build needs access to those packages or a populated Blood package cache.
+Build **BloodQLC 0.1.0** from the root of this checkout with **Blood 0.0.28** and a C compiler (Clang 16 or newer on Linux). The CLI links Blood’s native AWS-LC providers for PostgreSQL authentication and TLS even if you only run the SQLite example. The first build needs access to the locked packages and pinned native archive or a populated Blood cache.
 
 ```sh
 blood pkg fetch
 blood build -o ./bloodqlc
+./bloodqlc version
 ./bloodqlc compile -f examples/authors/sqlc.yaml
 ./bloodqlc generate -f examples/authors/sqlc.yaml
 ./bloodqlc diff -f examples/authors/sqlc.yaml
@@ -54,9 +57,9 @@ The example creates a fresh SQLite database in memory and prints `Ursula Le Guin
 
 ## Use it in a Blood project
 
-1. Run `bloodqlc init` in the project directory. Edit `sqlc.yaml` and set `package` to a namespace in your Blood package. For example, use `library.db` inside the `library` package.
-2. For SQLite add `sql` and `bsqlite` as direct dependencies. Add `sql.sqlite` if you also want a portable `sql.Db` adapter. The [authors manifest](examples/authors/package.blood) shows the required SQLite capabilities and grants. Run `blood pkg lock` after changing the manifest.
-3. Put your schema and named queries in the configured locations. Run `bloodqlc generate` and then `blood test` in your package.
+1. Put the built binary on your `PATH` or use its absolute path. Run `bloodqlc init` in the project directory. Edit `sqlc.yaml` and set `package` to a namespace in your Blood package, such as `library.db` inside `library`.
+2. For the default SQLite session, add `sql` and `bsqlite` as direct dependencies. Add `sql.sqlite` if you also want a portable `sql.Db` adapter. Copy the capabilities from the [authors manifest](examples/authors/package.blood), then run `blood pkg lock`.
+3. Save the schema and queries below. Run `bloodqlc compile` to check the SQL, then `bloodqlc generate` to write the bindings. Run `blood check` and `blood test` in your package. In CI, use `bloodqlc diff` to catch stale bindings without rewriting them.
 
 ```yaml
 version: "2"
@@ -92,14 +95,20 @@ VALUES (sqlc.arg(name), sqlc.narg(bio))
 RETURNING *;
 ```
 
+## Upgrade from Blood 0.0.24
+
+1. Rebuild the CLI with Blood 0.0.28. In each consuming package, give `bsqlite` and `sql.sqlite` the capabilities `[.Clock, .Fs, .Random, .Stdio]` wherever you use them. Include `std.sys.Random` alongside `std.sys.Fs` and `std.sys.Clock` when opening Blood SQLite connections. This enables SQL `random()` and `randomblob()`.
+2. **Before regenerating**, if you call `db.get_author(id)` through `sql.Db`, set `emit_portable: true` under `gen.blood` to keep those functions alongside the SQLite session. The library equivalent is `Options { portable: true }`. For portable functions alone, set `emit_sqlite_session: false` and omit the direct `bsqlite` dependency.
+3. Run `blood pkg update` in your consuming package. Prepared statement IDs changed across SQLite, PostgreSQL and MySQL, so run `bloodqlc generate` for every config, then `blood check` and `blood test`.
+
 ## SQLite session
 
-SQLite now generates only the `SqliteQueries` API by default. **When upgrading**, set `emit_portable: true` under `gen.blood` before regenerating if you call free functions such as `db.get_author(id)`. The library equivalent is `Options { portable: true }`. Open it once per connection and call its methods to reuse prepared statements. The session requires `bsqlite` with `[.Clock, .Fs, .Stdio]` capabilities alongside `sql`. See the [example manifest](examples/authors/package.blood) and [config](examples/authors/sqlc.yaml). To generate only the portable functions and drop the direct `bsqlite` dependency, set `emit_sqlite_session: false` under `gen.blood`.
+SQLite generates only `SqliteQueries` by default. Open one session per connection and call its methods to reuse prepared statements. The [authors config](examples/authors/sqlc.yaml) also enables the [portable API](#portable-sql-api) so you can try both.
 
 ```blood
 namespace library
 
-pub fn example_session(schema: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn example_session(schema: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let queries = db.SqliteQueries.open(":memory:")?
     defer { assert db.SqliteQueries.close(move queries) }
     queries.exec_script(schema)?
@@ -118,13 +127,24 @@ Repeated scans can reuse an 8 KiB byte buffer per connection. The session also r
 
 Use `exec_script` only for trusted SQL, including `BEGIN IMMEDIATE`, `COMMIT` and `ROLLBACK`. Use the same session throughout a transaction. The session runs batches in order and leaves transaction boundaries to the caller. When a `RETURNING` result can fail decoding, the generator uses a savepoint so a failed decode can undo that write inside an existing transaction. A single insert that returns only its typed bound columns and generated integer key can omit the savepoint. Keep the database schema in sync with the generator inputs.
 
-The default session uses the packed-row functions in Blood 0.0.24's `bsqlite` package. It bypasses `sql.Db` middleware, connection pooling and `sql.InTx`. Use the portable API where those facilities are needed. Both of these paths are implemented entirely in Blood.
+The default session uses the packed-row functions in Blood's `bsqlite` package. It bypasses `sql.Db` middleware, connection pooling and `sql.InTx`. Use the portable API where those facilities are needed. Both of these paths are implemented entirely in Blood.
 
 ### Crypt system SQLite
 
-For an application already using [Crypt’s SQLite wrapper](benchmarks/anomalyco/README.md), `crypt_sqlite: true` selects a session on its system SQLite connection. The [study config](benchmarks/anomalyco/sqlc.yaml) and [runner manifest](benchmarks/anomalyco/runner/package.blood) show the dependency on Crypt’s `sqlite` package and its C shim. Provide `sqlite.SqliteSys` and use `SqliteQueries.open(path)`. The wrapper opens a writable database with WAL on files and FULL synchronization. It owns the connection settings. `SqliteOptions` applies only to the default Blood SQLite session.
+**Borrow an existing connection** when generated queries must share a transaction with handwritten Crypt helpers. Follow the [Crypt example](examples/crypt/README.md) to check rollback, commit and reuse after a failed write. Add these settings under `gen.blood` in a SQLite job:
 
-This backend supports fixed-parameter `:exec` and read-only `:one` and `:many` statements with flat, non-nullable `i64`, `str`, `bool`, `f64` and `Vec<u8>` values. It rejects unsupported shapes at generation. Prepared statements can retain the last bindings until reuse or close. The [measurements](benchmarks/performance/README.md) show the write gains and the cost for some point reads.
+```yaml
+crypt_sqlite: true
+borrow_connection: true
+```
+
+Leave `emit_sqlite_session` enabled and `emit_portable` and `emit_visitors` off. BloodQLC generates free functions that take `mut db` first. Provide `sqlite.SqliteSys` and use a Crypt wrapper with `Db.prepare_cached` and `Db.release_cached`. The generated code releases each acquired statement even on error. Your code controls the transaction and closes the connection.
+
+For example, `let address = mail.account_address(mut db, account)?` returns `Option<str>` for the [AccountAddress query](benchmarks/anomalyco/crypt.sql). A missing row yields `.None`. A `:many` query returns `Vec<T>`. Failures preserve `sqlite.SqliteError`.
+
+**Open a separate connection** with `crypt_sqlite: true` alone when the generated session should own it. Provide `sqlite.SqliteSys` and call `SqliteQueries.open(path)`. Crypt opens a writable database with WAL on files and FULL synchronization. This session uses `sql.Error` and can retain bindings until reuse or close. `SqliteOptions` applies only to the default Blood SQLite session. See the [study config](benchmarks/anomalyco/sqlc.yaml) and [runner manifest](benchmarks/anomalyco/runner/package.blood) for the `sqlite` dependency and C shim.
+
+Both Crypt modes support fixed-parameter `:exec` and read-only `:one` and `:many` statements with flat, non-nullable `i64`, `str`, `bool`, `f64` and `Vec<u8>` values. Generation rejects unsupported shapes. The [earlier measurements](benchmarks/performance/README.md) cover the owning session.
 
 ## Portable SQL API
 
@@ -292,7 +312,7 @@ Both `-- name: GetAuthor :one` and `/* name: GetAuthor :one */` are supported. E
 
 | Annotation | Blood result |
 | --- | --- |
-| `:one` | First row or scalar. Fails with `sql.Error.NotFound` if there is no row. |
+| `:one` | First row or scalar. Missing rows raise `sql.Error.NotFound` except on [borrowed Crypt connections](#crypt-system-sqlite), which return `Option<T>` and use `.None` for no row. |
 | `:many` | `Vec<T>`, empty when there are no rows. |
 | `:exec` | Unit. Database errors propagate. |
 | `:execrows` | Affected row count as `i64`. |
@@ -333,6 +353,7 @@ All settings below belong under `gen.blood`.
 | `emit_sqlite_session` | `true` for SQLite | Generate `SqliteQueries` on a dedicated connection |
 | `emit_portable` | `false` | Include portable functions alongside the SQLite session |
 | `crypt_sqlite` | `false` | Use Crypt’s system SQLite wrapper for the session |
+| `borrow_connection` | `false` | With `crypt_sqlite`, borrow the caller’s `sqlite.Db` instead of opening a session |
 | `rename` | empty map | Override generated identifiers, e.g. `{author: Writer}` |
 | `overrides` | empty list | Set the Blood type for a column or declared SQL type |
 
@@ -348,7 +369,26 @@ Column overrides take precedence. Specify the base type without `Option`. Custom
 
 ## In-memory compilation
 
-The [Blood API](src/api.blood) takes ordered inputs and returns generated source text. It requires no host capabilities.
+To call the [compiler](src/api.blood) from Blood, install the repository root as a Git dependency. The CLI is a separate workspace member, so your application does not need PostgreSQL, network access or native TLS providers. Skip this dependency if you only use generated queries.
+
+Once `v0.1.0` is published, use this standalone `package.blood` with Blood 0.0.28. For a workspace, put `deps` in the consuming package and `grants` in `workspace.blood`.
+
+```blood
+Package {
+    name: "library"
+    deps: [
+        Dep { name: "bloodqlc", source: .Git { url: "https://github.com/paurosello/bloodqlc.git", tag: "v0.1.0" }, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
+    grants: [
+        Grant { via: ["bloodqlc", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { via: ["bloodqlc", "sql"], source: .Blood, caps: [.Clock] }
+    ]
+}
+```
+
+Run `blood pkg lock`, then `blood check` and `blood test`. Commit `package.lock` to pin the resolved revision. To use a specific commit instead, replace `tag` with `rev` and its full commit hash. For an offline source copy, run `sh package-library.sh ../myproject/bloodqlc` from this checkout and add the exported directory as a workspace member.
+
+The package needs these grants for its SQLite dependency. Calling `compile` itself requires no host services. It takes ordered inputs and returns generated source text.
 
 ```blood
 let files = bloodqlc.compile(
@@ -370,6 +410,8 @@ let writes = catalog.compile(write_queries, bloodqlc.Options { package_name: "ap
 SQLite recreates its isolated validation database on each compilation. The CLI automatically reuses the catalog for consecutive jobs with the same engine and ordered schema paths. If query paths also match, it reuses the analysis while applying each job's output options and vet rules independently.
 
 ## Verification and scope
+
+Run `sh tests/git-install/run.sh` to install the working tree from a temporary Git repository and compile a SQLite query in a separate package. This does not require a published tag.
 
 ```sh
 blood test
@@ -397,7 +439,7 @@ This is a local port with a supported SQL subset. The analyzer covers common DDL
 
 [![Speedups for a SQLite page read, PostgreSQL code generation and a batched MySQL insert](site/benchmarks.svg)](https://paurosello.github.io/bloodqlc/#benchmarks)
 
-Each chart compares one workload with its own [baseline](https://github.com/paurosello/bloodqlc/commit/2019814). Speedup is the old median time divided by the new median. We used Blood 0.0.24 release builds on Apple silicon.
+Each chart compares one workload with its own [baseline](https://github.com/paurosello/bloodqlc/commit/2019814). Speedup is the old median time divided by the new median. We used Blood 0.0.24 release builds on Apple silicon. Compare fresh runs on Blood 0.0.28 separately. To check the published numbers without rerunning the workloads, run `sh benchmarks/verify.sh`.
 
 - The [SQLite session](benchmarks/engines/README.md#direct-sqlite-sessions) stops the ordered scan when it reaches the row limit.
 - For [PostgreSQL code generation](benchmarks/shared/README.md#compiler-commands), the compiler indexes table and column names across 1,000 tables.
@@ -457,6 +499,8 @@ The [engine-specific benchmarks](benchmarks/engines/README.md) separately cover 
 
 ## Crypt with BloodQLC
 
+These timings cover **owning sessions**. For an existing connection, see the [borrowed connection example](examples/crypt/README.md). The table does not measure that mode.
+
 We ran [Crypt’s original mail-store helpers](https://github.com/anomalyco/crypt/tree/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/post) alongside generated BloodQLC sessions. Both use Crypt’s system SQLite wrapper. The session reuses prepared statements. The fixture contains 1,024 synthetic messages across eight accounts.
 
 <!-- crypt:start -->
@@ -479,3 +523,7 @@ See [all 12 workloads and the portable API comparison](benchmarks/anomalyco/READ
 The [earlier SQLite results](benchmarks/performance/README.md) include the [AnomalyCo migration benchmark](benchmarks/anomalyco/README.md), which keeps Crypt on system SQLite and TodoBackend on Blood SQLite. A [macOS sync probe](benchmarks/anomalyco/probe/README.md) isolates time spent committing the write-ahead log.
 
 The [SQLite comparison](benchmarks/README.md) covers inline Blood SQL, typed and manual prepared statements, the portable generated API, a handwritten native control and the generated session. See the [warm results](benchmarks/session/README.md), [first execution and reuse](benchmarks/first/README.md) and [upstream research](benchmarks/research.md).
+
+## License
+
+BloodQLC is available under the [MIT License](LICENSE).

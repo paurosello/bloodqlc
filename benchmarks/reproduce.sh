@@ -17,7 +17,7 @@ Run the shared compiler suite on all engines and the shared SQLite queries.
   --out    Create NEW_DIR for the samples, summary.csv and run.txt.
            The default is a unique directory under benchmarks/local/.
 
-Requires a full Git checkout, Blood 0.0.24, Clang 16+ and Python 3.9+.
+Requires a full Git checkout, Blood 0.0.28, Clang 16+ and Python 3.9+.
 The first run may download locked Blood packages. Live tests require a local
 Docker daemon with postgres:17-alpine and mysql:8.4 already installed.
 EOF
@@ -61,8 +61,8 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 9))' ||
     fail 'Python 3.9 or later is required.'
 blood_version=$(blood --version)
 case "$blood_version" in
-    'blood 0.0.24'|'blood 0.0.24 '*) ;;
-    *) fail "Use Blood 0.0.24 for these locked packages. Found $blood_version." ;;
+    'blood 0.0.28'|'blood 0.0.28 '*) ;;
+    *) fail "Use Blood 0.0.28 for these locked packages. Found $blood_version." ;;
 esac
 if [ "$live" = yes ]; then
     images=$(docker image inspect --format '{{.Id}}' "${BLOODQLC_PG_IMAGE:-postgres:17-alpine}" \
@@ -94,7 +94,7 @@ printf 'Saving samples in %s\n' "$out" >&2
     printf 'specialized=%s\n' "$specialized"
     printf 'checkout='
     git rev-parse HEAD
-    git status --short -- src package.blood package.lock examples/dialects tests/sqlite tests/docker \
+    git status --short -- src cli workspace.blood package.blood package.lock examples/dialects tests/sqlite tests/docker \
         benchmarks/shared benchmarks/compiler benchmarks/engines benchmarks/summarize.py benchmarks/reproduce.sh
     printf '%s\n' "$blood_version"
     python3 --version
@@ -111,9 +111,13 @@ trap 'rm -rf "$work"' 0
 trap 'exit 1' HUP INT TERM
 work=$(cd "$work" && pwd -P)
 mkdir "$work/before" "$work/after"
-git archive --format=tar --output="$work/baseline.tar" "$baseline" package.blood package.lock src
+git archive --format=tar --output="$work/baseline.tar" "$baseline" src
 tar -xf "$work/baseline.tar" -C "$work/before"
-cp -R package.blood package.lock src "$work/after/"
+# The baseline still has its main in the library package. Use today's
+# compiler dependencies but keep its original entry point.
+sed 's/bloodqlc_cli.main/bloodqlc.main/' package.blood > "$work/before/package.blood"
+(cd "$work/before" && blood pkg lock)
+cp -R workspace.blood package.blood package.lock src cli "$work/after/"
 for version in before after; do
     (cd "$work/$version" && blood pkg fetch && blood build --release -o ./bloodqlc)
 done

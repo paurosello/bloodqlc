@@ -1,0 +1,169 @@
+namespace bloodqlc_cli
+
+priv layer CliHost = { std.sys.Host, crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live }
+
+priv fn problem(message: str) -> bloodqlc.Diagnostic {
+    bloodqlc.Diagnostic { message: message.clone() }
+}
+
+priv fn among(s: str, words: [str]) -> bool {
+    for word in words { if word == s { return true } }
+    false
+}
+
+priv const HELP: str = r#"bloodqlc — generate type-safe Blood functions from SQL
+
+Usage: bloodqlc [--file PATH] [--stats] COMMAND
+
+  init       Create a starter config (default --v2, or --v1)
+  compile    Check schemas, query annotations and parameter types
+  generate   Write models, queries and optional embedded migrations
+  migrate create NAME  Create a numbered SQL file in the schema directory
+  migrate status       List applied and pending versions
+  migrate up           Apply pending versions in order
+  migrate down         Roll back the latest version using its down SQL
+  diff       Show changes and exit 1 if generated files differ
+  vet        Check queries against configured local rules
+  version    Print the version
+  help       Show this help
+
+Options:
+  -f, --file PATH   Select a configuration file (sqlc.yaml, sqlc.yml, sqlc.json)
+      --stats       Emit JSON metrics on stderr for compile, generate, diff or vet
+      --job NUMBER  Select a migration config entry (1-based)
+      --database DB SQLite path or PostgreSQL URL
+                    (defaults to BLOODQLC_DATABASE, use env for secrets)
+  -h, --help        Show help
+
+Migrations support SQLite and PostgreSQL only.
+PostgreSQL and MySQL use sql.Db. SQLite generates SqliteQueries by default.
+Set emit_portable: true to include the sql.Db functions alongside the session.
+"#
+
+priv fn cli(args: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto }
+    fails { bloodqlc.Diagnostic, std.sys.IoError } {
+    let migration = MigrationArgs {}
+    let command = ""
+    let version = ""
+    let path = ""
+    let stats = false
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i]
+        if a == "-h" || a == "--help" || a == "help" {
+            std.sys.Stdio.write_out(HELP)?
+            return 0
+        } else if a == "--stats" {
+            stats = true
+        } else if a == "--v1" || a == "--v2" {
+            if !version.is_empty() { fail problem("select only one config version") }
+            version = a.clone()
+        } else if a == "-f" || a == "--file" {
+            i += 1
+            if i == args.len() || args[i].is_empty() { fail problem("$a requires a path") }
+            path = args[i].clone()
+        } else if a.starts_with("--file=") && a.len() > 7 {
+            path = a[7..a.len()].clone()
+        } else if command.is_empty() && among(a, ["generate", "compile", "vet", "diff", "init", "version", "--version", "migrate"]) {
+            command = a.clone()
+        } else if command == "migrate" && (a == "--database" || a == "--job") {
+            i += 1
+            if i == args.len() || args[i].is_empty() { fail problem("$a requires a value") }
+            if a == "--database" {
+                if !migration.database.is_empty() { fail problem("duplicate --database") }
+                migration.database = args[i].clone()
+            } else {
+                if migration.job != 0 { fail problem("duplicate --job") }
+                migration.job = std.num.parse_u64(args[i]) ?? 0
+                if migration.job == 0 { fail problem("expected a positive --job number") }
+            }
+        } else if command == "migrate" && migration.action.is_empty() && among(a, ["create", "status", "up", "down"]) {
+            migration.action = a.clone()
+        } else if migration.action == "create" && migration.name.is_empty() {
+            migration.name = a.clone()
+        } else { fail problem("unexpected argument '$a' (try --help)") }
+        i += 1
+    }
+    if !version.is_empty() && command != "init" { fail problem("$version requires init") }
+    if command.is_empty() { std.sys.Stdio.write_out(HELP)?; return 0 }
+    if command == "version" || command == "--version" { std.sys.Stdio.write_out("bloodqlc 0.1.0\n")?; return 0 }
+    if path.is_empty() {
+        for p in ["sqlc.yaml", "sqlc.yml", "sqlc.json"] {
+            if std.sys.Fs.exists(p)? { path = p.clone(); break }
+        }
+        if path.is_empty() { path = "sqlc.yaml" }
+    }
+    if command == "migrate" {
+        if stats { fail problem("--stats is not supported for migrations") }
+        if migration.action.is_empty() { fail problem("expected migrate create, status, up or down") }
+        std.sys.Stdio.write_out(migrate_cli(path, migration)?)?
+        return 0
+    }
+    if command == "init" {
+        bloodqlc.init_config(path, version == "--v1")?
+        return 0
+    }
+    bloodqlc.project_command(path, command, stats)?
+}
+
+pub fn main() -> u8 {
+    provide { CliHost } {
+        cli(std.os.args()) catch {
+            bloodqlc.Diagnostic { message } => { std.sys.Stdio.eprintln("bloodqlc: $message"); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("bloodqlc: $path: $kind"); 1 }
+        }
+    }
+}
+
+test "init refuses overwrite and generate checks all files first" {
+    provide { CliHost } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            assert cli(["init", "--v1", "-f", "legacy/sqlc.json"])? == 0
+            assert std.sys.Fs.read_text("legacy/sqlc.json")?.contains("\"version\":\"1\"")
+            assert cli(["init"])? == 0
+            let init_status: Option<u8> = try cli(["init"])
+            assert init_status.is_none()
+            std.sys.write_text("schema.sql", "CREATE TABLE books(id integer primary key)")?
+            std.sys.write_text("query.sql", "-- name: ListBooks :many\nSELECT * FROM books")?
+            assert cli(["compile"])? == 0
+            assert cli(["diff"])? == 1
+            assert !std.sys.Fs.exists("db")?
+            assert cli(["generate"])? == 0
+            assert cli(["diff"])? == 0
+            assert std.sys.Fs.read_text("db/queries.blood")?.contains("SqliteQueries.list_books(")
+            assert !std.sys.Fs.read_text("db/queries.blood")?.contains("LIST_BOOKS_SQL, [], 0)")
+            std.sys.write_text("db/queries.blood", "hand written")?
+            std.sys.write_text("schema.sql", "CREATE TABLE books(id integer primary key, title text)")?
+            let generate_status: Option<u8> = try cli(["generate"])
+            assert generate_status.is_none()
+            assert !std.sys.Fs.read_text("db/models.blood")?.contains("title")
+        }
+    }
+}
+
+test "stats keep diff output and its exit code separate from measurements" {
+    provide { CliHost } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            assert cli(["init"])? == 0
+            std.sys.write_text("schema.sql", "CREATE TABLE books(id integer primary key)")?
+            std.sys.write_text("query.sql", "-- name: ListBooks :many\nSELECT * FROM books")?
+            assert cli(["diff"])? == 1
+            let diff = std.sys.Stdio.CaptureControl.stdout_text()?
+            assert !diff.is_empty() && std.sys.Stdio.CaptureControl.stderr_text()?.is_empty()
+            std.sys.Stdio.CaptureControl.clear_stdout()
+            assert cli(["--stats", "diff"])? == 1
+            assert std.sys.Stdio.CaptureControl.stdout_text()? == diff
+            let metrics = std.sys.Stdio.CaptureControl.stderr_text()?
+            assert metrics.starts_with("{\"build_ns\":") && metrics.contains(",\"publish_ns\":")
+            assert metrics.contains(",\"heap_allocs\":") && metrics.contains(",\"heap_bytes\":")
+            std.sys.Stdio.CaptureControl.clear_stderr()
+            assert cli(["generate", "--stats"])? == 0
+            let size = std.sys.Fs.read_text("db/models.blood")?.len() + std.sys.Fs.read_text("db/queries.blood")?.len()
+            let ending = ",\"output_bytes\":$size}\n"
+            assert metrics.ends_with(ending)
+            assert std.sys.Stdio.CaptureControl.stderr_text()?.ends_with(ending)
+            assert cli(["diff", "--stats"])? == 0
+        }
+    }
+}

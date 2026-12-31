@@ -3,11 +3,13 @@ namespace dialects
 pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } fails { sql.Error, std.sys.IoError, std.Malformed } {
     let args = std.os.args()
     let schema = std.sys.Fs.read_text("pg_schema.sql")?
-    let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
-    defer pool.close()
-    provide { sql.pg.Pooled(pool) } {
-        sql.exec_script(schema)?
-        postgres_cases()?
+    provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
+        let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            sql.exec_script(schema)?
+            postgres_cases()?
+        }
     }
     std.sys.Stdio.write_out("PostgreSQL passed\n")?
     let port = std.num.parse_u16(args[1]) ?? 0

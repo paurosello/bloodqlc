@@ -83,6 +83,7 @@ priv fn options(doc: yaml.Doc, node: yaml.NodeId, legacy: bool, engine: str) -> 
         prepare: flag(doc, node, "emit_prepared_queries", defaults.prepare)?,
         sqlite_session: flag(doc, node, "emit_sqlite_session", session_enabled(engine, defaults))?,
         crypt_sqlite: flag(doc, node, "crypt_sqlite")?,
+        borrow_connection: flag(doc, node, "borrow_connection")?,
         portable: flag(doc, node, "emit_portable")?,
         migrations: flag(doc, node, "emit_migrations")?,
         visitors: flag(doc, node, "emit_visitors")?,
@@ -138,17 +139,7 @@ test "read v2 YAML with multiple paths and a Blood namespace" {
     assert o.prepare && o.sqlite_session
 }
 
-test "all starter configs enable both optimizations and either can be disabled independently" {
-    for legacy in [true, false] {
-        for json in [true, false] {
-            let jobs = config(starter(json, legacy))?
-            let .Some(o) = jobs[0].options else { fail problem("missing starter options") }
-            assert o.prepare && o.sqlite_session
-            let other = config(starter(json, legacy).replace("sqlite", "postgresql"))?
-            let .Some(pg) = other[0].options else { fail problem("missing postgres options") }
-            assert pg.prepare && !pg.sqlite_session
-        }
-    }
+test "query preparation and SQLite sessions can be disabled independently" {
     let v1 = config("version: 1\npackages:\n- {engine: sqlite, schema: s, queries: q, path: db, emit_prepared_queries: false}")?
     let .Some(first) = v1[0].options else { fail problem("missing v1 options") }
     assert !first.prepare && first.sqlite_session

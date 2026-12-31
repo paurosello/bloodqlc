@@ -14,6 +14,8 @@ pub struct Options {
     pub sqlite_session: bool = true
     /// Use the Crypt sqlite wrapper for fixed-shape SQLite sessions.
     pub crypt_sqlite: bool = false
+    /// Generate free functions borrowing Crypt's existing sqlite.Db and statement cache.
+    pub borrow_connection: bool = false
     /// Include sql.Db free functions alongside a direct session.
     pub portable: bool = false
     /// Add visit_* callbacks to read-only :many queries.

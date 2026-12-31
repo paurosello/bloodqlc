@@ -1,0 +1,30 @@
+namespace post
+
+test "label helpers share the caller's transaction" {
+    provide { sqlite.SqliteSys } {
+        let db = sqlite.Db.open_memory()?
+        defer { sqlite.Db.close(move db) ?? () }
+        init(mut db)?
+        let _ = ensure_account(mut db, "a", "A", "local", "", "a@example.invalid", 1)?
+
+        db.exec("BEGIN IMMEDIATE")?
+        lb_insert_box(mut db, "first", "a", "Travel")?
+        assert lb_custom_name(mut db, "a", "first")? == .Some("Travel")
+        assert lb_custom_name(mut db, "other", "first")?.is_none()
+        let duplicate = try {
+            lb_insert_box(mut db, "second", "a", "Travel")?
+            false
+        } catch { err => err.kind == sqlite.ErrorKind.ConstraintUnique }
+        assert duplicate
+        lb_insert_box(mut db, "second", "a", "Work")?
+        assert lb_custom_name(mut db, "a", "second")? == .Some("Work")
+        db.exec("ROLLBACK")?
+        assert lb_custom_name(mut db, "a", "first")?.is_none()
+        assert lb_custom_name(mut db, "a", "second")?.is_none()
+
+        db.exec("BEGIN")?
+        lb_insert_box(mut db, "first", "a", "Saved")?
+        db.exec("COMMIT")?
+        assert lb_custom_name(mut db, "a", "first")? == .Some("Saved")
+    }
+}

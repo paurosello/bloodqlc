@@ -36,10 +36,12 @@ pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.s
     let args = std.os.args()
     let rounds = std.num.parse_u64(args[2]) ?? 0
     let schema = std.sys.Fs.read_text("schema.sql")?
-    let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
-    defer pool.close()
-    provide { sql.pg.Pooled(pool) } {
-        postgresql.suite("postgresql", schema, rounds)?
+    provide { crypto.awslc.Sys, crypto.awslc.Live, tls.awslc.Sys, tls.awslc.Live } {
+        let pool = sql.pg.Pool.open_url("postgres://postgres:test@127.0.0.1:${args[0]}/postgres?sslmode=disable")?
+        defer pool.close()
+        provide { sql.pg.Pooled(pool) } {
+            postgresql.suite("postgresql", schema, rounds)?
+        }
     }
     let port = std.num.parse_u16(args[1]) ?? 0
     let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?

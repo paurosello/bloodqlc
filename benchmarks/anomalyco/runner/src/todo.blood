@@ -165,7 +165,7 @@ priv fn todo_sample(mut q: todos.SqliteQueries, work: TodoCase, n: u64, offset: 
     Sample { ns, allocs: std.perf.heap_allocs() - before, checksum: h }
 }
 
-priv fn todo_study(reverse: bool, smoke: bool, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+priv fn todo_study(reverse: bool, smoke: bool, root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { sql.Error, std.sys.IoError } {
     let q = todos.SqliteQueries.open(db_path(root, "todos-session.db"))?
     defer { assert todos.SqliteQueries.close(move q) }
@@ -181,7 +181,7 @@ priv fn todo_study(reverse: bool, smoke: bool, root: str) needs { std.sys.Fs, st
 }
 
 priv fn upstream_study(mut q: todos.SqliteQueries, setup: str, reverse: bool, smoke: bool, root: str)
-    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    needs { sql.Db, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     sql.exec_script(setup)?
     verify_todos(mut q)?
     provide { OriginalPool } {

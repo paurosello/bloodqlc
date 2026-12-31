@@ -6,7 +6,7 @@ Separate studies cover [engine-specific queries](engines/README.md), [14 compile
 
 ## Reproduce all engines
 
-Start with a full Git clone, Blood 0.0.24, Clang 16 or newer, Python 3.9 or newer, and a POSIX shell. The compiler builds use the locked Blood packages. The first run may download them. There are no Python dependencies outside the standard library.
+Start with a full Git clone, Blood 0.0.28, Clang 16 or newer, Python 3.9 or newer, and a POSIX shell. Both compiler builds use the current checkout's locked Blood packages. The first run may download them. There are no Python dependencies outside the standard library. The published timings used Blood 0.0.24, so compare fresh runs separately.
 
 ```sh
 git clone https://github.com/paurosello/bloodqlc.git
@@ -115,7 +115,7 @@ The [six statements](queries.sql) run on [1,024 authors](schema.sql) with nonemp
 
 ## Reproduce
 
-From the repository root with Blood 0.0.24 and the locked packages available, run the commands below. The `local` directory keeps fresh measurements separate from the saved runs. Run each process sequentially. The default comparison includes the optimized session. `--portable` runs only the adapter comparison.
+From the repository root with Blood 0.0.28 and the locked packages available, run the commands below. The `local` directory keeps fresh measurements separate from the saved runs. Run each process sequentially. The default comparison includes the optimized session. `--portable` runs only the adapter comparison.
 
 ```sh
 blood run -- diff -f benchmarks/sqlc.yaml

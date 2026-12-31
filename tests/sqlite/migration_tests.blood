@@ -1,7 +1,7 @@
 namespace session_tests
 
 test "embedded SQL and direct migrations use the same in-memory connection" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
         let q = notes.SqliteQueries.open(":memory:")?
         defer { assert notes.SqliteQueries.close(move q) }
         assert q.migrate()? == 2
@@ -15,7 +15,7 @@ test "embedded SQL and direct migrations use the same in-memory connection" {
 }
 
 test "portable migration list includes only forward SQL" {
-    provide { std.sys.Clock.Live, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Fixed, sql.sqlite.Memory } {
         assert sql.migrate(notes.migrations())? == 2
         assert sql.migrate(notes.migrations())? == 0
         assert notes.get_note(1)?.tag == .Some("seed")
@@ -23,7 +23,7 @@ test "portable migration list includes only forward SQL" {
 }
 
 test "failed direct migrations roll back all changes for that version" {
-    provide { std.sys.MemFs, std.sys.Clock.Live } {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.sys.Random.Fixed } {
         let q = notes.SqliteQueries.open(":memory:")?
         defer { assert notes.SqliteQueries.close(move q) }
         // Trigger a constraint failure after CREATE TABLE and INSERT have run.

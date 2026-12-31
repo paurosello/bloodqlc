@@ -32,7 +32,7 @@ priv fn db_path(root: str, file: str) -> str {
     if root.is_empty() { ":memory:" } else { std.path.join(root, file) }
 }
 
-pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio }
+pub fn main() needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Stdio }
     fails { std.Malformed, std.sys.IoError, sql.Error, sqlite.SqliteError } {
     let args = std.os.args()
     let reverse = args.contains("--reverse")
@@ -51,7 +51,7 @@ pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio }
 }
 
 priv fn study(schema: str, reverse: bool, smoke: bool, root: str)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio, sqlite.SqliteSys }
+    needs { std.sys.Clock, std.sys.Random, std.sys.Fs, std.sys.Stdio, sqlite.SqliteSys }
     fails { std.sys.IoError, sql.Error, sqlite.SqliteError } {
     if reverse { todo_study(reverse, smoke, root)? }
     let path = db_path(root, "mail-portable.db")

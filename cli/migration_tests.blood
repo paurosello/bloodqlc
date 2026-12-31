@@ -1,0 +1,91 @@
+namespace bloodqlc_cli
+
+test "migration history must match the complete local prefix" {
+    let plan = bloodqlc.migration_plan([
+        bloodqlc.Source { path: "01.sql", text: "SELECT 1" },
+        bloodqlc.Source { path: "02.sql", text: "SELECT 2" },
+    ], "sqlite")?
+    let first = Applied { version: 1, checksum: sql.Migration.checksum("SELECT 1") }
+    verify_history(plan, [first.clone()])?
+    assert (try verify_history(plan, [Applied { version: 2, checksum: sql.Migration.checksum("SELECT 2") }])).is_err()
+    assert (try verify_history(plan, [Applied { version: 1, checksum: "edited" }])).is_err()
+    assert (try verify_history(plan, [first.clone(), first.clone()])).is_err()
+}
+
+test "migrate create uses the selected job and diff tracks only forward changes" {
+    provide { CliHost } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            let config = "version: 2\nsql:\n- {engine: sqlite, schema: other, queries: q.sql}\n- {engine: sqlite, schema: steps, queries: q.sql, gen: {blood: {out: db, emit_migrations: true}}}"
+            std.sys.Fs.make_dir_all("app")?
+            std.sys.write_text("app/sqlc.yaml", config)?
+            let ambiguous: Option<u8> = try cli(["migrate", "create", "base", "-f", "app/sqlc.yaml"])
+            assert ambiguous.is_none() && !std.sys.Fs.exists("app/steps")?
+            let invalid: Option<u8> = try cli(["migrate", "create", "../base", "--job", "2", "-f", "app/sqlc.yaml"])
+            assert invalid.is_none()
+            assert cli(["migrate", "create", "base", "--job", "2", "-f", "app/sqlc.yaml"])? == 0
+            let path = "app/steps/000001_base.sql"
+            assert std.sys.Fs.read_text(path)?.contains("-- +goose Down")
+            assert cli(["migrate", "create", "seed", "--job", "2", "-f", "app/sqlc.yaml"])? == 0
+            assert std.sys.Fs.exists("app/steps/000002_seed.sql")?
+            std.sys.write_text("app/sqlc.yaml", config.replace("- {engine: sqlite, schema: other, queries: q.sql}\n", ""))?
+            std.sys.write_text("app/q.sql", "-- name: Read :many\nSELECT * FROM books;")?
+            std.sys.write_text(path, "CREATE TABLE books(id int);")?
+            let blank: Option<u8> = try cli(["compile", "-f", "app/sqlc.yaml"])
+            assert blank.is_none()
+            let seed = "app/steps/000002_seed.sql"
+            let script = "INSERT INTO books VALUES (1);\n-- +goose Down\nDELETE FROM books;"
+            std.sys.write_text(seed, script)?
+            assert cli(["generate", "-f", "app/sqlc.yaml"])? == 0
+            assert std.sys.Fs.read_text("app/db/migrations.blood")?.contains("INSERT INTO books")
+            std.sys.write_text(seed, script.replace("DELETE FROM books", "DELETE FROM books WHERE id = 1"))?
+            assert cli(["diff", "-f", "app/sqlc.yaml"])? == 0
+            std.sys.write_text(seed, script.replace("(1)", "(2)"))?
+            assert cli(["diff", "-f", "app/sqlc.yaml"])? == 1
+        }
+    }
+}
+
+test "SQLite CLI respects explicit targets and rolls back only the latest version" {
+    provide { CliHost } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.write_text("sqlc.yaml", "version: 2\nsql:\n- {engine: sqlite, schema: steps, queries: missing.sql}")?
+            std.sys.Fs.make_dir_all("steps")?
+            std.sys.write_text("steps/01.sql", "CREATE TABLE books(id integer);\n-- migrate:down\nDROP TABLE books;")?
+            std.sys.write_text("steps/02.up.sql", "INSERT INTO books VALUES(1);")?
+            assert cli(["migrate", "status", "--database", "books.db"])? == 0
+            assert !std.sys.Fs.exists("books.db")?
+            assert cli(["migrate", "up", "--database", "books.db"])? == 0
+            assert sqlite_history("books.db")?.len() == 2
+            let missing: Option<u8> = try cli(["migrate", "down", "--database", "books.db"])
+            assert missing.is_none()
+            assert sqlite_history("books.db")?.len() == 2
+            std.sys.write_text("steps/02.down.sql", "DELETE FROM books;")?
+            assert cli(["migrate", "down", "--database", "books.db"])? == 0
+            assert sqlite_history("books.db")?.len() == 1
+            provide { sql.sqlite.Open("books.db", .{}) } {
+                assert sql.scalar<i64>("SELECT COUNT(*) FROM books", [])? == 0
+            }
+        }
+    }
+}
+
+test "all MySQL migration commands fail before reading schema files or opening a database" {
+    provide { CliHost } {
+        provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+            std.sys.write_text("sqlc.yaml", "version: 2\nsql:\n- {engine: mysql, schema: steps, queries: missing.sql}")?
+            for action in ["create", "status", "up", "down"] {
+                let args: Vec<str> = ["migrate", action.clone()]
+                if action == "create" { args.push("books") }
+                cli(args) catch {
+                    bloodqlc.Diagnostic { message } => {
+                        assert message.contains("MySQL migrations are unsupported")
+                        continue
+                    }
+                    _ => ?
+                }
+                fail problem("accepted migrate $action on MySQL")
+            }
+            assert !std.sys.Fs.exists("steps")?
+        }
+    }
+}

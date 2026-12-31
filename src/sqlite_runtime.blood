@@ -25,11 +25,16 @@ pub linear struct SqliteQueries {
 
 /// Open ":memory:" or a database file. Set stream_limits to false to send
 /// the original LIMIT even for simple, ordered integer primary key reads.
-pub fn SqliteQueries.open(path: str, options: SqliteOptions = SqliteOptions {}) -> SqliteQueries needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+pub fn SqliteQueries.open(path: str, options: SqliteOptions = SqliteOptions {}) -> SqliteQueries needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { sql.Error } {
     let handle = 0u64
     let flags = if options.read_only { bsqlite.ABI_READER } else { bsqlite.ABI_WRITER }
     sqlite_check(0, bsqlite.c_bs_open(path, flags, mut handle))?
     errdefer { let _ = bsqlite.c_bs_close(handle) }
+    let seed: Vec<u8> = try { std.sys.Random.bytes(32)? } catch { _ => fail sql.Error.Connection }
+    let n = seed.len()
+    defer { if n > 0 { std.mem.volatile_zero(mut seed[0..n]) } }
+    if n != 32 { fail sql.Error.Connection }
+    sqlite_check(handle, bsqlite.c_bs_set_random_seed(handle, seed.view_of()))?
     sqlite_check(handle, bsqlite.c_bs_set_real_clock(handle, 1))?
     sqlite_check(handle, bsqlite.c_bs_busy_timeout(handle, options.busy_timeout_ms))?
     sqlite_check(handle, bsqlite.c_bs_exec(handle, "PRAGMA foreign_keys = ON"))?
@@ -158,7 +163,7 @@ priv fn sqlite_bind(st: u64, i: u32, v: sql.Val) fails { sql.Error } {
 "##
 
 priv const SQLITE_ROWS: str = r##"
-// bsqlite v0.0.24 packed row protocol, pkg/bsqlite/ffi.blood. A step
+// bsqlite packed row protocol, pkg/bsqlite/ffi.blood. A step
 // commits its current row. A range drain can also return uncommitted
 // successors. Acknowledge exactly those successors on the next drain.
 priv const SQLITE_RESET_FIRST: u32 = 1

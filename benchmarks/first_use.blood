@@ -41,7 +41,7 @@ priv fn first_case(mut q: db.SqliteQueries, work: Work, inline_sql: bool) -> Vec
     result
 }
 
-priv fn first_use(schema: str, reverse: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+priv fn first_use(schema: str, reverse: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let setup = fixture(schema)
     let cases: Vec<Work> = [.Scalar, .Lookup, .Page32, .Scan1024, .Update, .Insert]
     let counts: Vec<u64> = [1, 4, 32]

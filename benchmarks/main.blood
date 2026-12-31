@@ -114,7 +114,7 @@ priv fn run_case(work: Work, cached: bool) needs { sql.Db, std.sys.Stdio } fails
     }
 }
 
-priv fn suite(cached: bool, schema: str) needs { std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+priv fn suite(cached: bool, schema: str) needs { std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let cache: sql.StmtCache = if cached { .Lru { cap: 64 } } else { .Off }
     provide { sql.sqlite.MemoryWith(stmt_cache: cache) } {
         seed(schema)?
@@ -125,7 +125,7 @@ priv fn suite(cached: bool, schema: str) needs { std.sys.Clock, std.sys.Stdio } 
     }
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, sql.Error, bsqlite.Error } {
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, std.Malformed, sql.Error, bsqlite.Error } {
     let schema = std.sys.Fs.read_text("schema.sql")?
     if std.os.args().contains("--first") {
         first_use(schema, std.os.args().contains("--reverse"))?

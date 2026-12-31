@@ -3,7 +3,7 @@ namespace session_tests
 // Compare one statement per input against groups of four. The driver
 // creates an empty working directory per process for the autocommit case.
 priv fn compare(path: str, work: str, iters: u64, transaction: bool)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let q = db.SqliteQueries.open(path)?
     defer { assert db.SqliteQueries.close(move q) }
     q.exec_script("CREATE TABLE messages (id INTEGER PRIMARY KEY, body TEXT NOT NULL);")?
@@ -29,7 +29,7 @@ priv fn compare(path: str, work: str, iters: u64, transaction: bool)
     }
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     std.sys.Stdio.write_out("work,size,round,iterations,elapsed_ns,allocations,bytes,checksum\n")?
     compare(":memory:", "MemoryTx", 1_000, true)?
     compare("messages.db", "FileAutocommit", 1, false)?

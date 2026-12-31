@@ -85,7 +85,7 @@ priv fn measure(mut q: db.SqliteQueries, work: Work, size: u64, iters: u64)
     }
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
+pub fn main() needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
     let q = db.SqliteQueries.open(":memory:")?
     defer { assert db.SqliteQueries.close(move q) }
     q.exec_script(std.sys.Fs.read_text("schema.sql")?)?

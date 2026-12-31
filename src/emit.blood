@@ -443,6 +443,9 @@ priv fn generate(db: Catalog, queries: Vec<Query>, o: Options, inputs: Vec<Sourc
         let _ = emit_struct(mut models, db, o, name, table.columns, mut symbols, portable && used.contains(table.name))?
     }
     if o.crypt_sqlite && !session_enabled(db.engine, o) { fail problem("crypt_sqlite requires an enabled SQLite session") }
+    if o.borrow_connection && (!o.crypt_sqlite || o.portable || o.visitors) {
+        fail problem("borrow_connection requires crypt_sqlite without emit_portable or emit_visitors")
+    }
     let session = SessionEmitter {}
     if o.migrations {
         let _ = symbols.insert("migrations")
@@ -465,7 +468,8 @@ priv fn generate(db: Catalog, queries: Vec<Query>, o: Options, inputs: Vec<Sourc
     }
     let helpers = SharedHelpers {}
     for q in queries { emit_function(mut methods, db, q, o, mut symbols, mut helpers, mut session)? }
-    if o.crypt_sqlite { emit_crypt_session(mut methods, session, symbols)? }
+    if o.borrow_connection { methods.push(session.code) }
+    else if o.crypt_sqlite { emit_crypt_session(mut methods, session, symbols)? }
     else if session_enabled(db.engine, o) { emit_sqlite_session(mut methods, session, symbols)? }
     let files: Vec<Output> = [
         Output { path: "models.blood", content: move models },

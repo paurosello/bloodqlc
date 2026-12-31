@@ -96,13 +96,13 @@ priv fn validate_migration_engine(engine: str) fails { Diagnostic } {
     }
 }
 
-priv struct MigrationPlan {
-    steps: Vec<sql.Migration> = []
+pub struct MigrationPlan {
+    pub steps: Vec<sql.Migration> = []
     /// One source per version. A separate .down.sql is read only on rollback.
-    undo: Vec<Source> = []
+    pub undo: Vec<Source> = []
 }
 
-priv fn migration_plan(inputs: Vec<Source>, engine: str) -> MigrationPlan fails { Diagnostic } {
+pub fn migration_plan(inputs: Vec<Source>, engine: str) -> MigrationPlan fails { Diagnostic } {
     validate_migration_engine(engine)?
     let plan = MigrationPlan {}
     let previous = 0i64

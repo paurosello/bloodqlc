@@ -17,15 +17,15 @@ pub fn get_prices(ids: Vec<i64>) -> Vec<str> needs { sql.Db } fails { sql.Error 
     let _items = ids.len()
     if _items > sql.Dialect.Mysql.caps().max_bind_params { fail sql.Error.Usage }
     let (query, _id) = match _items {
-        0 => (r#"SELECT price FROM products WHERE id IN (NULL) ORDER BY id"#, 14516167074696942073u64),
-        1 => (r#"SELECT price FROM products WHERE id IN (?) ORDER BY id"#, 15903691591729141637u64),
-        2 => (r#"SELECT price FROM products WHERE id IN (?, ?) ORDER BY id"#, 8803152183721389003u64),
-        3 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?) ORDER BY id"#, 4927108833557144781u64),
-        4 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?) ORDER BY id"#, 11260935026883209437u64),
-        5 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?) ORDER BY id"#, 11872899943450139054u64),
-        6 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id"#, 4692192478684825292u64),
-        7 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 16223149124089183030u64),
-        8 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 4742012370996485139u64),
+        0 => (r#"SELECT price FROM products WHERE id IN (NULL) ORDER BY id"#, 2674280545054501244u64),
+        1 => (r#"SELECT price FROM products WHERE id IN (?) ORDER BY id"#, 17262603352324592389u64),
+        2 => (r#"SELECT price FROM products WHERE id IN (?, ?) ORDER BY id"#, 378967165345540218u64),
+        3 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?) ORDER BY id"#, 4988047900597556014u64),
+        4 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?) ORDER BY id"#, 10035929159259721555u64),
+        5 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?) ORDER BY id"#, 10313561932791000371u64),
+        6 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id"#, 7789260189636749997u64),
+        7 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 3050113154294683245u64),
+        8 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 8947633763701701619u64),
         _ => {
             let _sql = std.text.with_capacity(57 + 3 * _items)
             _sql.push(r#"SELECT price FROM products WHERE id IN ("#)
@@ -50,15 +50,15 @@ pub fn visit_get_prices(ids: Vec<i64>, _visit: (move str) -> bool fails E) -> u6
     let _items = ids.len()
     if _items > sql.Dialect.Mysql.caps().max_bind_params { fail sql.Error.Usage }
     let (query, _id) = match _items {
-        0 => (r#"SELECT price FROM products WHERE id IN (NULL) ORDER BY id"#, 14516167074696942073u64),
-        1 => (r#"SELECT price FROM products WHERE id IN (?) ORDER BY id"#, 15903691591729141637u64),
-        2 => (r#"SELECT price FROM products WHERE id IN (?, ?) ORDER BY id"#, 8803152183721389003u64),
-        3 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?) ORDER BY id"#, 4927108833557144781u64),
-        4 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?) ORDER BY id"#, 11260935026883209437u64),
-        5 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?) ORDER BY id"#, 11872899943450139054u64),
-        6 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id"#, 4692192478684825292u64),
-        7 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 16223149124089183030u64),
-        8 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 4742012370996485139u64),
+        0 => (r#"SELECT price FROM products WHERE id IN (NULL) ORDER BY id"#, 2674280545054501244u64),
+        1 => (r#"SELECT price FROM products WHERE id IN (?) ORDER BY id"#, 17262603352324592389u64),
+        2 => (r#"SELECT price FROM products WHERE id IN (?, ?) ORDER BY id"#, 378967165345540218u64),
+        3 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?) ORDER BY id"#, 4988047900597556014u64),
+        4 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?) ORDER BY id"#, 10035929159259721555u64),
+        5 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?) ORDER BY id"#, 10313561932791000371u64),
+        6 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id"#, 7789260189636749997u64),
+        7 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 3050113154294683245u64),
+        8 => (r#"SELECT price FROM products WHERE id IN (?, ?, ?, ?, ?, ?, ?, ?) ORDER BY id"#, 8947633763701701619u64),
         _ => {
             let _sql = std.text.with_capacity(57 + 3 * _items)
             _sql.push(r#"SELECT price FROM products WHERE id IN ("#)
@@ -89,9 +89,9 @@ priv const INSERT_PRODUCTS_SQL: str = r#"INSERT INTO products(description, price
 
 // Rows, SQL, portable statement ID, session slot.
 priv fn _copy_insert_products(left: u64) -> (u64, str, u64, u64) {
-    if left >= 4 { return (4, r#"INSERT INTO products(description, price) VALUES (?, ?), (?, ?), (?, ?), (?, ?)"#, 131285686963335801, 0) }
-    if left >= 2 { return (2, r#"INSERT INTO products(description, price) VALUES (?, ?), (?, ?)"#, 7149236632621857622, 1) }
-    (1, INSERT_PRODUCTS_SQL, 10705728691405810970, 2)
+    if left >= 4 { return (4, r#"INSERT INTO products(description, price) VALUES (?, ?), (?, ?), (?, ?), (?, ?)"#, 11756501175258743646, 0) }
+    if left >= 2 { return (2, r#"INSERT INTO products(description, price) VALUES (?, ?), (?, ?)"#, 3328883739564370330, 1) }
+    (1, INSERT_PRODUCTS_SQL, 7464536396500822854, 2)
 }
 
 /// mysql_queries.sql · InsertProducts :copyfrom
@@ -131,6 +131,6 @@ priv const RENAME_PRODUCT_SQL: str = r#"UPDATE products SET `description` = ? WH
 /// mysql_queries.sql · RenameProduct :execrows
 @inline
 pub fn rename_product(arg: RenameProductParams) -> i64 needs { sql.Db } fails { sql.Error } {
-    let .Exec { changes } = sql.Db.run(.Auto, .Exec, RENAME_PRODUCT_SQL, [sql.text(arg.description), sql.int(arg.id)], 10880279564342451419)? else { fail sql.Error.Internal }
+    let .Exec { changes } = sql.Db.run(.Auto, .Exec, RENAME_PRODUCT_SQL, [sql.text(arg.description), sql.int(arg.id)], 6509608770908533630)? else { fail sql.Error.Internal }
     changes
 }

@@ -1,0 +1,8 @@
+Workspace {
+    members: [".", "cli"]
+    toolchain: "0.0.28"
+    grants: [
+        Grant { via: ["sql.pg", "pg"], source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Grant { via: ["sql.pg", "pg", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
+}

@@ -127,7 +127,7 @@ The [Blood report](../anomalyco_report.blood) checks result agreement both withi
 
 ## Reproduce
 
-From the repository root with Blood 0.0.24, Git, curl, a C compiler and system SQLite development files available, run the following.
+From the repository root with Blood 0.0.28, Git, curl, a C compiler and system SQLite development files available, run the following.
 
 ```sh
 blood build -o ./bloodqlc

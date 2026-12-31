@@ -11,7 +11,7 @@ test "portable calls reuse Crypt statements, rebind text and preserve missing ro
 }
 
 test "TodoBackend returns the same objects and write results after migration" {
-    provide { std.sys.Clock.Live, std.sys.Fs.Empty, sql.sqlite.Memory } {
+    provide { std.sys.Clock.Live, std.sys.Random.Fixed, std.sys.Fs.Empty, sql.sqlite.Memory } {
         let q = todos.SqliteQueries.open(":memory:")?
         defer { assert todos.SqliteQueries.close(move q) }
         let setup = todo_setup()

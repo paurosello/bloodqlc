@@ -1,6 +1,6 @@
 namespace authors
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError, std.Malformed } {
     let schema = std.sys.Fs.read_text("schema.sql")?
     let args = std.os.args()
     if !args.contains("--portable") { return session_demo(schema, args.contains("--tour"))? }
@@ -41,7 +41,7 @@ priv fn tour(id: i64) needs { sql.Db, std.sys.Stdio } fails { sql.Error, std.sys
 }
 
 /// Run the same example on one SQLite connection with reusable statements.
-priv fn session_demo(schema: str, full: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
+priv fn session_demo(schema: str, full: bool) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, std.sys.IoError } {
     let q = db.SqliteQueries.open(":memory:")?
     defer { assert db.SqliteQueries.close(move q) }
     q.exec_script(schema)?

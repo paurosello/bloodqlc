@@ -1,6 +1,6 @@
 namespace compare
 
-pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio }
     fails { std.sys.IoError, std.Malformed, sql.Error } {
     let schema = std.sys.Fs.read_text("schema.sql")?
     let rounds = std.num.parse_u64(std.os.args()[0]) ?? 0

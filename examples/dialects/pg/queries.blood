@@ -27,7 +27,7 @@ priv fn _sqlc_run_batch<T>(batch: Vec<T>, op: T -> sql.BatchOp fails E) -> Vec<s
 pub fn change_status(batch: Vec<ChangeStatusParams>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
     if batch.is_empty() { return [] }
     let results = _sqlc_run_batch(batch) { arg =>
-        sql.BatchOp { kind: .Exec, sql: CHANGE_STATUS_SQL, stmt_id: 11974508636947158513, params: [
+        sql.BatchOp { kind: .Exec, sql: CHANGE_STATUS_SQL, stmt_id: 6014110372613705766, params: [
             sql.ToVal.to_val(arg.status)?,
             sql.int(arg.id),
         ] }
@@ -52,7 +52,7 @@ priv const CREATE_TICKET_SQL: str = r#"INSERT INTO tickets (status, labels, watc
 /// pg_queries.sql · CreateTicket :one
 @inline
 pub fn create_ticket(arg: CreateTicketParams) -> Ticket needs { sql.Db } fails { sql.Error } {
-    let .Rows { rows } = sql.Db.run(.Auto, .Returning, CREATE_TICKET_SQL, [sql.ToVal.to_val(arg.status)?, encode_str_array(arg.labels), encode_nullable_i64_array(arg.watchers)], 17971445768021059862)? else { fail sql.Error.Internal }
+    let .Rows { rows } = sql.Db.run(.Auto, .Returning, CREATE_TICKET_SQL, [sql.ToVal.to_val(arg.status)?, encode_str_array(arg.labels), encode_nullable_i64_array(arg.watchers)], 148056293279307788)? else { fail sql.Error.Internal }
     if rows.items.is_empty() { fail sql.Error.NotFound }
     let record = std.mem.replace(mut rows.items[0], sql.Record { vals: [] })
     if record.vals.len() != 4 { fail sql.Error.Decode }
@@ -70,7 +70,7 @@ priv const GET_TICKET_SQL: str = r#"SELECT id, status, labels, watchers FROM tic
 /// pg_queries.sql · GetTicket :one
 @inline
 pub fn get_ticket(arg: GetTicketParams) -> Ticket needs { sql.Db } fails { sql.Error } {
-    let .Rows { rows } = sql.Db.run(.Auto, .Query, GET_TICKET_SQL, [sql.int(arg.id), sql.ToVal.to_val(arg.status)?], 17975102934658159238)? else { fail sql.Error.Internal }
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, GET_TICKET_SQL, [sql.int(arg.id), sql.ToVal.to_val(arg.status)?], 11417093754192510255)? else { fail sql.Error.Internal }
     if rows.items.is_empty() { fail sql.Error.NotFound }
     let record = std.mem.replace(mut rows.items[0], sql.Record { vals: [] })
     if record.vals.len() != 4 { fail sql.Error.Decode }
@@ -83,7 +83,7 @@ priv const GET_TICKETS_SQL: str = r#"SELECT id, status, labels, watchers FROM ti
 pub fn get_tickets(batch: Vec<i64>) -> Vec<Ticket> needs { sql.Db } fails { sql.Error } {
     if batch.is_empty() { return [] }
     let results = _sqlc_run_batch(batch) { arg =>
-        sql.BatchOp { kind: .Query, sql: GET_TICKETS_SQL, stmt_id: 16421646263604526709, params: [
+        sql.BatchOp { kind: .Query, sql: GET_TICKETS_SQL, stmt_id: 17580596938584613523, params: [
             sql.int(arg),
         ] }
     }?
@@ -110,7 +110,7 @@ priv const IMPORT_TICKETS_SQL: str = r#"INSERT INTO tickets (status, labels) VAL
 pub fn import_tickets(batch: Vec<ImportTicketsParams>) -> i64 needs { sql.Db } fails { sql.Error } {
     if batch.is_empty() { return 0 }
     let results = _sqlc_run_batch(batch) { arg =>
-        sql.BatchOp { kind: .Exec, sql: IMPORT_TICKETS_SQL, stmt_id: 17623767310489025004, params: [
+        sql.BatchOp { kind: .Exec, sql: IMPORT_TICKETS_SQL, stmt_id: 2346897923523218206, params: [
             sql.ToVal.to_val(arg.status)?,
             encode_str_array(arg.labels),
         ] }
@@ -129,7 +129,7 @@ priv const LIST_IDS_SQL: str = r#"SELECT id FROM tickets WHERE status = $1"#
 pub fn list_ids(batch: Vec<State>) -> Vec<Vec<i64>> needs { sql.Db } fails { sql.Error } {
     if batch.is_empty() { return [] }
     let results = _sqlc_run_batch(batch) { arg =>
-        sql.BatchOp { kind: .Query, sql: LIST_IDS_SQL, stmt_id: 17539059625141051930, params: [
+        sql.BatchOp { kind: .Query, sql: LIST_IDS_SQL, stmt_id: 376077476405591132, params: [
             sql.ToVal.to_val(arg)?,
         ] }
     }?
@@ -150,7 +150,7 @@ priv const LIST_TICKETS_SQL: str = r#"SELECT id, status, labels, watchers FROM t
 
 /// pg_queries.sql · ListTickets :many
 pub fn list_tickets(ids: Vec<i64>) -> Vec<Ticket> needs { sql.Db } fails { sql.Error } {
-    let .Rows { rows } = sql.Db.run(.Auto, .Query, LIST_TICKETS_SQL, [encode_i64_array(ids)], 15518272360474843943)? else { fail sql.Error.Internal }
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, LIST_TICKETS_SQL, [encode_i64_array(ids)], 1775926828933903799)? else { fail sql.Error.Internal }
     let out: Vec<Ticket> = Vec.with_capacity(rows.items.len())
     for record in mut rows.items {
         if record.vals.len() != 4 { fail sql.Error.Decode }
@@ -161,7 +161,7 @@ pub fn list_tickets(ids: Vec<i64>) -> Vec<Ticket> needs { sql.Db } fails { sql.E
 
 /// Return false to stop. The count includes the last row visited.
 pub fn visit_list_tickets(ids: Vec<i64>, _visit: (move Ticket) -> bool fails E) -> u64 needs { sql.Db } fails { sql.Error, E } {
-    let .Rows { rows } = sql.Db.run(.Auto, .Query, LIST_TICKETS_SQL, [encode_i64_array(ids)], 15518272360474843943)? else { fail sql.Error.Internal }
+    let .Rows { rows } = sql.Db.run(.Auto, .Query, LIST_TICKETS_SQL, [encode_i64_array(ids)], 1775926828933903799)? else { fail sql.Error.Internal }
     let _seen = 0u64
     for record in mut rows.items {
         if record.vals.len() != 4 { fail sql.Error.Decode }

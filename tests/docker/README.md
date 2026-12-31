@@ -1,6 +1,6 @@
 # Live PostgreSQL and MySQL tests
 
-Run `./tests/docker/run.sh` from the repository root with Blood 0.0.24 and Docker.
+Run `./tests/docker/run.sh` from the repository root with Blood 0.0.28 and Docker.
 The script generates both dialects from `examples/dialects` in a temporary
 directory, builds the Blood program, and starts fresh PostgreSQL 17 and
 MySQL 8.4 containers on random loopback ports. It removes the containers,

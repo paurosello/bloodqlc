@@ -1,5 +1,13 @@
 namespace authors
 
+test "SQLite sessions seed SQL random functions on open" {
+    provide { std.sys.Host } {
+        let q = db.SqliteQueries.open(":memory:")?
+        defer { assert db.SqliteQueries.close(move q) }
+        q.exec_script("CREATE TABLE tokens (token BLOB CHECK(length(token) = 16)); INSERT INTO tokens VALUES (randomblob(16))")?
+    }
+}
+
 test "SQLite session returns book IDs, ordered titles and nullable joined books" {
     provide { std.sys.Host } {
         let q = db.SqliteQueries.open(":memory:")?

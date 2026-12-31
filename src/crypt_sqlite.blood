@@ -73,12 +73,20 @@ priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, 
         fail problem("crypt_sqlite supports :exec and read-only :one and :many queries")
     }
     let sig = if signature.is_empty() { "" } else { ", ${std.text.join(signature, ", ")}" }
-    let code = if visit { visitor_header(name, signature, result, "sqlite.SqliteSys") }
+    let borrowed = o.borrow_connection
+    let code = if borrowed {
+        let output = if q.command == ":one" { " -> Option<$result>" } else { ret.clone() }
+        "\npub fn $name(mut _db: sqlite.Db$sig)$output needs { sqlite.SqliteSys } fails { sqlite.SqliteError } {\n"
+    } else if visit { visitor_header(name, signature, result, "sqlite.SqliteSys") }
         else { "\npub fn SqliteQueries.$name(mut _q: SqliteQueries$sig)$ret needs { sqlite.SqliteSys } fails { sql.Error } {\n" }
-    code.push("    let _i = crypt_prepare(mut _q, ${session.slots}, $constant)?\n")
-    let st = "_q.statements[_i]"
-    code.push("    errdefer { let _ = try $st.reset() }\n")
-    let check = " catch { e => fail crypt_error(e) }"
+    let st = if borrowed { "_st" } else { "_q.statements[_i]" }
+    if borrowed {
+        code.push("    let _st = _db.prepare_cached($constant)?\n    defer { _db.release_cached($constant, move _st) }\n")
+    } else {
+        code.push("    let _i = crypt_prepare(mut _q, ${session.slots}, $constant)?\n")
+        code.push("    errdefer { let _ = try $st.reset() }\n")
+    }
+    let check = if borrowed { "?" } else { " catch { e => fail crypt_error(e) }" }
     for i in 0..q.params.len() {
         let p = q.params[i]
         if p.slice { fail problem("crypt_sqlite requires fixed bindings") }
@@ -87,18 +95,22 @@ priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, 
         code.push("    $st.bind_$kind(${i+1}, $arg)$check\n")
     }
     if q.command == ":exec" {
-        code.push("    if ($st.step()$check) { fail sql.Error.Internal }\n")
+        if borrowed { code.push("    while _st.step()? { () }\n") }
+        else { code.push("    if ($st.step()$check) { fail sql.Error.Internal }\n") }
     } else {
         let many = q.command == ":many"
         if many {
             if visit { code.push("    let _out = 0u64\n") }
             else { code.push("    let _out: Vec<$result> = Vec.with_capacity(16)\n") }
             code.push("    while ($st.step()$check) {\n")
+        } else if borrowed {
+            code.push("    if !_st.step()? { return .None }\n")
         } else {
             code.push("    if !($st.step()$check) { fail sql.Error.NotFound }\n")
         }
         let pad = if many { "        " } else { "    " }
-        code.push("${pad}if $st.col_count() != ${q.fields.len()} { fail sql.Error.Decode }\n")
+        let decode = if borrowed { r#"sqlite.SqliteError { kind: .ColumnType, extended: 0, offset: .None, message: "unexpected result column count" }"# } else { "sql.Error.Decode" }
+        code.push("${pad}if $st.col_count() != ${q.fields.len()} { fail $decode }\n")
         let names = unique_names(q.fields, o)
         let cells: Vec<str> = []
         for j in 0..q.fields.len() {
@@ -110,13 +122,28 @@ priv fn emit_crypt_method(mut session: SessionEmitter, db: Catalog, o: Options, 
         let row = if cells.len() == 1 { cells[0].clone() } else { "$result { ${std.text.join(cells, ", ")} }" }
         if visit { code.push("        _out += 1\n        if !_visit($row)? { break }\n    }\n") }
         else if many { code.push("        _out.push($row)\n    }\n") }
+        else if borrowed { code.push("    let _out = Option.Some($row)\n") }
         else { code.push("    let _out = $row\n    while ($st.step()$check) {}\n") }
     }
-    code.push("    $st.reset()$check\n")
+    if !borrowed { code.push("    $st.reset()$check\n") }
     if q.command != ":exec" { code.push("    _out\n") }
     code.push("}\n")
     session.code.push(code)
     session.slots += 1
+}
+
+test "borrowed Crypt queries use native errors and optional single rows" {
+    let schema = Source { path: "s", text: "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT NOT NULL)" }
+    let input = Source { path: "q", text: "-- name: Title :one\nSELECT title FROM books WHERE id = ?;\n-- name: Titles :many\nSELECT title FROM books;\n-- name: Remove :exec\nDELETE FROM books WHERE id = ?;" }
+    let o = Options { crypt_sqlite: true, borrow_connection: true }
+    let files = compile("sqlite", [schema.clone()], [input.clone()], o)?
+    let code = files[1].content
+    assert code.contains("title(mut _db: sqlite.Db, id: i64) -> Option<str>")
+    assert code.contains("titles(mut _db: sqlite.Db) -> Vec<str>")
+    assert code.contains("remove(mut _db: sqlite.Db, id: i64) needs { sqlite.SqliteSys } fails { sqlite.SqliteError }")
+    assert !code.contains("SqliteQueries") && !code.contains("sql.Error")
+    assert (try compile("sqlite", [schema.clone()], [input.clone()], Options { borrow_connection: true })).is_err()
+    assert (try compile("sqlite", [schema], [input], Options { crypt_sqlite: true, borrow_connection: true, portable: true })).is_err()
 }
 
 test "Crypt SQLite keeps the system engine and rejects unsupported queries" {

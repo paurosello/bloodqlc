@@ -146,7 +146,7 @@ priv fn fixture(schema: str) -> str {
 }
 
 priv fn compare_sessions(schema: str, reverse: bool, smoke: bool)
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { sql.Error, bsqlite.Error, std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { sql.Error, bsqlite.Error, std.sys.IoError } {
     let setup = fixture(schema)
     let q = db.SqliteQueries.open(":memory:")?
     defer { assert db.SqliteQueries.close(move q) }
