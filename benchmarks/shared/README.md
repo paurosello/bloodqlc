@@ -1,17 +1,8 @@
 # Shared benchmarks
 
-[Main table](../../README.md#benchmarks) · [All 36 measurements](results.csv) · [Raw samples](../samples.zip) · [Reproduction instructions](../README.md#reproduce-all-engines)
+[Benchmark highlights](../../README.md#benchmarks) · [All 18 measurements](results.csv) · [Raw samples](../samples.zip) · [Reproduction instructions](../README.md#reproduce-all-engines)
 
-The shared suite used Blood 0.0.24 release builds on an arm64 Mac with macOS 26.6.2. The same [schema](schema.sql) and [six named queries](queries.sql) cover SQLite, PostgreSQL 17 and MySQL 8.4. The generated API uses `sql.Db` throughout. The generator translates named arguments into each database’s placeholders.
-
-## Compiler commands
-
-The [compiler driver](../compiler/compare.py) measures `compile`, `generate` and `diff` on two projects per engine. All use the same portable output settings.
-
-- **One table.** The driver repeats the six author queries 100 times with distinct names for a total of 600 definitions.
-- **1,000 tables.** The driver adapts the [existing PostgreSQL catalog test](../compiler/) to all three dialects. Each table has an ID, a name and a score. Each query selects one row by ID from a different table. This synthetic stress test exercises table lookup across a large schema. The compiler indexes table and column names. SQLite also loads the schema and prepares queries in a validation database.
-
-Each command runs in a fresh process, with 40 measured runs per engine and project. The driver prepares the output first and checks for drift after timing. The measurements include startup, reading inputs and analysis. Generation compares against files already on disk. No live server is needed.
+The shared suite used Blood 0.0.28 release builds on Linux x86-64. The same [schema](schema.sql) and [six named queries](queries.sql) cover SQLite, PostgreSQL 17 and MySQL 8.4. The generated API uses `sql.Db` throughout. The generator translates named arguments into each database’s placeholders.
 
 ## Query checks
 
@@ -34,6 +25,6 @@ The timer includes binding, database work, transfers, decoding and the checks ab
 
 Run `sh benchmarks/reproduce.sh --full --live` from the repository root with the [required images](../README.md#reproduce-all-engines). The script measures the working tree. For a quick check without Docker, omit both flags.
 
-The archive contains `shared.csv` for queries and `shared-compiler.csv` for compiler commands. The [summarizer](../summarize.py) discards query round zero and divides elapsed time and allocations by calls. The results report medians per call.
+The [summarizer](../summarize.py) reads `shared.csv` from the archive, discards query round zero and divides elapsed time and allocations by calls. The results report medians per call.
 
-Run `sh benchmarks/verify.sh` to replay the archive offline. See [engine-specific probes](../engines/) for SQLite sessions, PostgreSQL arrays, MySQL binding and opt-in grouping, and [compiler stress tests](../compiler/) for larger schemas.
+Run `sh benchmarks/verify.sh` to replay the archive offline. See [engine-specific probes](../engines/) for SQLite sessions, PostgreSQL arrays, MySQL binding and opt-in grouping.

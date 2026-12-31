@@ -1,4 +1,4 @@
-"""Summarize samples from the compiler, generated code and live probes."""
+"""Summarize samples from generated code and live probes."""
 import argparse
 import csv
 import statistics
@@ -14,12 +14,6 @@ def unique(mapping, key, value):
     if key in mapping:
         raise ValueError(f"duplicate sample for {key}")
     mapping[key] = value
-
-
-def compiler(rows):
-    for row in rows:
-        key = ("compiler", row["case"], row["command"])
-        yield key, row["run"], (int(row["elapsed_ns"]),)
 
 
 def generated(rows):
@@ -91,9 +85,7 @@ def main():
         with path.open(newline="") as stream:
             reader = csv.DictReader(stream)
             fields = reader.fieldnames or []
-            if "command" in fields:
-                parse = compiler
-            elif "iterations" in fields:
+            if "iterations" in fields:
                 parse = generated
             elif "shared_engine" in fields:
                 parse = shared

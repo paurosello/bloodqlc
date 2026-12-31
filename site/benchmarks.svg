@@ -10,17 +10,17 @@
 <!-- highlights:start -->
   <g transform="translate(26 0)">
     <text y="38">SQLite · 24 samples</text>
-    <text class="factor" y="115">3.13<tspan dx="10" fill="#ff3042" font-size="42">µs</tspan></text>
+    <text class="factor" y="115">3.40<tspan dx="10" fill="#ff3042" font-size="42">µs</tspan></text>
     <text class="job" y="154">Read 257 integer pairs</text>
   </g>
   <g transform="translate(386 0)">
-    <text y="38">PostgreSQL · 40 samples</text>
-    <text class="factor" y="115">9.03<tspan dx="10" fill="#ff3042" font-size="42">ms</tspan></text>
-    <text class="job" y="154">Generate 1,000 lookups</text>
+    <text y="38">PostgreSQL · 128 samples</text>
+    <text class="factor" y="115">200.24<tspan dx="10" fill="#ff3042" font-size="42">µs</tspan></text>
+    <text class="job" y="154">Read 128 tickets</text>
   </g>
   <g transform="translate(746 0)">
     <text y="38">MySQL · 128 samples</text>
-    <text class="factor" y="115">14.42<tspan dx="10" fill="#ff3042" font-size="42">ms</tspan></text>
+    <text class="factor" y="115">20.54<tspan dx="10" fill="#ff3042" font-size="42">ms</tspan></text>
     <text class="job" y="154">Insert 31 products</text>
   </g>
 <!-- highlights:end -->

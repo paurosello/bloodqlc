@@ -1,8 +1,8 @@
 # Generated query performance
 
-[Shared workloads on all three engines](../shared/) · [Engine-specific results](results.csv) · [Compiler measurements](../compiler/README.md) · [SQLite controls](../performance/README.md)
+[Shared workloads on all three engines](../shared/) · [Engine-specific results](results.csv) · [SQLite controls](../performance/README.md)
 
-The runs used the same pinned packages and Blood 0.0.24 release mode on an arm64 Mac with macOS 26.6.2. Each workload checks result counts or checksums before comparing elapsed times. The numbers below are local medians. Expect different network, storage and server behavior in deployment.
+We used Blood 0.0.28 release builds on Linux x86-64. Each workload checks result counts or checksums before comparing elapsed times. The numbers below are local medians. Expect different network, storage and server behavior in deployment.
 
 ## End to end with PostgreSQL 17 and MySQL 8.4
 
@@ -10,15 +10,15 @@ The [live runner](live.blood.in) uses a PostgreSQL pool and a serial MySQL conne
 
 | Work per API call | Median |
 | --- | ---: |
-| PostgreSQL, 1 ticket | 146 µs |
-| PostgreSQL, 128 tickets with text arrays | 273 µs |
-| PostgreSQL, 128 tickets with text and integer arrays | 375 µs |
-| PostgreSQL, insert 32 tickets | 0.91 ms |
-| PostgreSQL, insert 127 tickets | 1.99 ms |
-| MySQL, 1 price | 196 µs |
-| MySQL, 8 prices | 222 µs |
-| MySQL, insert 8 products | 4.00 ms |
-| MySQL, insert 31 products | 14.42 ms |
+| PostgreSQL, 1 ticket | 75.07 µs |
+| PostgreSQL, 128 tickets with text arrays | 200.24 µs |
+| PostgreSQL, 128 tickets with text and integer arrays | 236.98 µs |
+| PostgreSQL, insert 32 tickets | 698.53 µs |
+| PostgreSQL, insert 127 tickets | 948.93 µs |
+| MySQL, 1 price | 92.91 µs |
+| MySQL, 8 prices | 124.48 µs |
+| MySQL, insert 8 products | 4.53 ms |
+| MySQL, insert 31 products | 20.54 ms |
 
 The runner explicitly sets `copyfrom_rows` to 32 for PostgreSQL and 4 for MySQL. PostgreSQL uses `sql.pg`. The MySQL fixture supports up to eight bound values and prepares and closes each statement over a serial connection. It cannot measure persistent server statement caching. Its grouped autocommit writes save both network calls and commits.
 
@@ -30,12 +30,12 @@ The [portable probe](portable.blood.in) runs against an in-process `sql.Db` impl
 
 | Work per API call | Median |
 | --- | ---: |
-| MySQL, bind 4 IDs | 27.9 ns |
-| MySQL, bind 32 IDs | 112.0 ns |
-| PostgreSQL, encode 32 IDs | 216.3 ns |
-| PostgreSQL, decode a ticket with two 32-element arrays | 1.00 µs |
-| PostgreSQL, encode 32 labels for one import | 0.43 µs |
-| PostgreSQL, import 32 two-label tickets | 2.01 µs |
+| MySQL, bind 4 IDs | 20.60 ns |
+| MySQL, bind 32 IDs | 81.00 ns |
+| PostgreSQL, encode 32 IDs | 196.84 ns |
+| PostgreSQL, decode a ticket with two 32-element arrays | 679.34 ns |
+| PostgreSQL, encode 32 labels for one import | 261.05 ns |
+| PostgreSQL, import 32 two-label tickets | 1.27 µs |
 
 ## Direct SQLite sessions
 
@@ -43,14 +43,14 @@ The [SQLite probe](sqlite.blood.in) uses the pinned Blood SQLite engine, a seede
 
 | Work per API call | Median |
 | --- | ---: |
-| Page of 32 integer pairs | 1.05 µs |
-| Page of 257 integer pairs | 3.13 µs |
-| 512 wide rows | 120.11 µs |
-| 512 blobs | 56.38 µs |
-| One 16 KiB blob | 1.87 µs |
-| 32 single-row inserts inside a transaction | 5.88 µs |
+| Page of 32 integer pairs | 1.18 µs |
+| Page of 257 integer pairs | 3.40 µs |
+| 512 wide rows | 78.27 µs |
+| 512 blobs | 40.12 µs |
+| One 16 KiB blob | 1.82 µs |
+| 32 single-row inserts inside a transaction | 6.28 µs |
 
-Eight paired runs compared one row per statement against `copyfrom_rows: 4` for 32 short messages. With a fresh file and native autocommit, the median fell from 666.47 to 163.86 ms per call. Inside an explicit in-memory transaction, grouping increased the median from 5.58 to 14.05 µs. File sync policy and transaction scope dominate this comparison. The default stays at one row per statement.
+Eight paired runs compared one row per statement against `copyfrom_rows: 4` for 32 short messages. With a fresh file and native autocommit, the medians were 2.09 ms and 549.09 µs per call, respectively. Inside an explicit in-memory transaction, they were 6.31 µs and 13.94 µs. The default stays at one row per statement.
 
 ## Existing SQLite suites
 
@@ -58,12 +58,12 @@ We built the [Authors](../README.md) and [AnomalyCo](../anomalyco/README.md) pac
 
 | Warm session call | Median |
 | --- | ---: |
-| Scalar key | 100.49 ns |
-| Author lookup | 141.34 ns |
-| Page of 32 authors | 2.41 µs |
-| Scan 1,024 authors | 64.93 µs |
-| Update a biography | 433.40 ns |
-| Insert and return a row | 2.24 µs |
+| Scalar key | 98.90 ns |
+| Author lookup | 124.76 ns |
+| Page of 32 authors | 2.18 µs |
+| Scan 1,024 authors | 49.69 µs |
+| Update a biography | 437.22 ns |
+| Insert and return a row | 2.10 µs |
 
 The first call includes statement preparation on an open, seeded connection. The `first` rows use cumulative elapsed time and allocations **divided by the number of calls** shown in the route name.
 
@@ -71,9 +71,11 @@ The runners check results against their controls. The warm and portable workload
 
 ## Reproduce
 
-Build the compiler as in the [compiler instructions](../compiler/README.md). From the repository root, use the same `work` directory.
+From the repository root, build BloodQLC and run the probes:
 
 ```sh
+work=$(mktemp -d)
+blood build --release -o ./bloodqlc
 python3 benchmarks/engines/compare.py ./bloodqlc --runs 24 > "$work/engines.csv"
 python3 benchmarks/engines/compare.py ./bloodqlc --suite copy --runs 8 > "$work/copy.csv"
 ```

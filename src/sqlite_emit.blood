@@ -18,8 +18,8 @@ priv struct CursorLimit {
     literal: Option<u64>
 }
 
-/// Blood 0.0.24 cannot drain an ordered cursor in chunks if the prepared
-/// plan contains LIMIT. Move only a final bound on a simple primary-key
+/// A bound LIMIT can prevent the planner from using a pull cursor.
+/// Move only a final bound on a simple primary-key
 /// projection to the caller. Reject expressions, joins, offsets, filters
 /// other than a key bound, views and non-unique orderings.
 priv fn cursor_limit(db: Catalog, q: Query, o: Options = Options {}) -> Option<CursorLimit> fails { Diagnostic } {
@@ -359,7 +359,7 @@ priv fn emit_sqlite_method(mut session: SessionEmitter, db: Catalog, o: Options,
     session.slots += 1
     let packed = !dynamic && sqlite_packed_binds(mut session, db, o, q, args)?
     let binds = if packed { "_binds" } else { "[]" }
-    // bsqlite 0.0.24 reuses small text/blob buffers across reset. Each
+    // bsqlite reuses small text/blob buffers across reset. Each
     // fixed slot is overwritten on every execution, including NULLs.
     // With at most two byte slots even mixed old/new values fit the
     // 128 MiB binding budget (64 MiB per value). Clear other shapes.

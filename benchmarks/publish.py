@@ -1,4 +1,4 @@
-"""Render benchmark highlights, shared workloads and the Crypt comparison from CSV."""
+"""Render benchmark highlights and the Crypt comparison from CSV."""
 import argparse
 import csv
 from html import escape
@@ -7,28 +7,6 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-ENGINES = ("SQLite", "PostgreSQL", "MySQL")
-QUERIES = [
-    ("Look up one name", "lookup", "1"),
-    ("Page through 32 names", "page", "32"),
-    ("Scan 1,024 names", "scan", "1024"),
-    ("Update one author", "update", "1"),
-    ("Insert one author", "insert", "1"),
-    ("Insert 32 authors", "batch", "32"),
-]
-PROJECTS = [
-    ("shared-catalog-", "1,000 tables", "1,000 lookups"),
-    ("shared-", "1 table", "600 queries"),
-]
-
-
-def measurements(path):
-    with (HERE / path).open(newline="") as stream:
-        rows = list(csv.DictReader(stream))
-    data = {(r["suite"], r["work"], r["variant"]): r for r in rows}
-    if len(data) != len(rows):
-        raise ValueError(f"duplicate measurement in {path}")
-    return data
 
 
 def timing(row):
@@ -37,13 +15,17 @@ def timing(row):
     return f"{a/scale:.2f}", unit
 
 
-def highlights(shared):
-    probes = measurements("engines/results.csv")
+def highlights():
+    with (HERE / "engines/results.csv").open(newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    probes = {(r["suite"], r["work"], r["variant"]): r for r in rows}
+    if len(probes) != len(rows):
+        raise ValueError("duplicate measurement in engines/results.csv")
     cases = [
         ("SQLite", "Read 257 integer pairs", "The session stops scanning as soon as it reaches the row limit.",
          probes["sqlite", "BoundPage", "257"]),
-        ("PostgreSQL", "Generate 1,000 lookups", "The compiler indexes table and column names across 1,000 tables.",
-         shared["compiler", "shared-catalog-postgresql", "generate"]),
+        ("PostgreSQL", "Read 128 tickets", "The live query returns a text array of labels for each ticket.",
+         probes["live-pg", "read", "128"]),
         ("MySQL", "Insert 31 products", "The live test batches four rows per statement. The default is one.",
          probes["live-mysql", "insert", "31"]),
     ]
@@ -72,60 +54,6 @@ def highlights(shared):
             '  </g>',
         ])
     return {"README.md": [*markdown, ""], "site/index.html": html, "site/benchmarks.svg": svg}
-
-
-def shared_workloads():
-    for prefix, context, size in PROJECTS:
-        commands = []
-        for cmd in ("compile", "generate", "diff"):
-            keys = [("compiler", prefix + engine.lower(), cmd) for engine in ENGINES]
-            commands.append((f"{cmd.title()} {size}", keys))
-        yield context, size, 40, commands
-    checks = []
-    for title, work, variant in QUERIES:
-        keys = [("shared-" + engine.lower(), work, variant) for engine in ENGINES]
-        checks.append((title, keys))
-    yield "Query checks", "1,024 authors", 64, checks
-
-
-def engine_tables(shared):
-    data = shared.copy()
-    html, markdown = [], []
-    for context, size, samples, cases in shared_workloads():
-        summary = f"{context} · {size}"
-        opened = "" if html else " open"
-        html.extend([
-            f'      <details{opened}>',
-            f'        <summary>{summary} <small>{samples} samples per engine</small></summary>',
-            f'        <table class="shared" aria-label="{summary}">',
-            '          <thead>',
-            '            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>',
-            '          </thead>',
-            '          <tbody>',
-        ])
-        markdown.extend([
-            "", f"| {context} · {samples} samples | SQLite | PostgreSQL | MySQL |",
-            "| --- | ---: | ---: | ---: |",
-        ])
-        for title, keys in cases:
-            html.extend([
-                '            <tr>',
-                f'              <th scope="row">{escape(title)}</th>',
-            ])
-            cells = [title]
-            for engine, key in zip(ENGINES, keys):
-                row = data.pop(key)
-                if int(row["samples"]) != samples:
-                    raise ValueError(f"expected {samples} samples for {key}")
-                value, unit = timing(row)
-                cells.append(f"{value} {unit}")
-                html.append(f'              <td data-label="{engine}">{value} {unit}</td>')
-            markdown.append("| " + " | ".join(cells) + " |")
-            html.append('            </tr>')
-        html.extend(['          </tbody>', '        </table>', '      </details>'])
-    if data:
-        raise ValueError(f"unpublished shared measurements: {list(data)}")
-    return {"README.md": [*markdown, ""], "site/index.html": html}
 
 
 MAIL = [
@@ -208,9 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail if any table is stale")
     args = parser.parse_args()
-    shared = measurements("shared/results.csv")
-    publish("highlights", highlights(shared), args.check)
-    publish("measurements", engine_tables(shared), args.check)
+    publish("highlights", highlights(), args.check)
     publish("crypt", crypt_tables(), args.check)
 
 

@@ -225,154 +225,34 @@
         <a href="#crypt">Crypt case study ↓</a>
       </div>
       <p>
-        Median times for three workloads on Apple silicon with Blood 0.0.24 release builds.
+        Median times for three workloads with Blood 0.0.28 release builds on Linux x86-64.
       </p>
       <div class="highlights">
 <!-- highlights:start -->
         <figure>
           <figcaption>SQLite <small>24 samples</small></figcaption>
-          <div class="factor">3.13<span>µs</span></div>
+          <div class="factor">3.40<span>µs</span></div>
           <h3>Read 257 integer pairs</h3>
           <p>The session stops scanning as soon as it reaches the row limit.</p>
         </figure>
         <figure>
-          <figcaption>PostgreSQL <small>40 samples</small></figcaption>
-          <div class="factor">9.03<span>ms</span></div>
-          <h3>Generate 1,000 lookups</h3>
-          <p>The compiler indexes table and column names across 1,000 tables.</p>
+          <figcaption>PostgreSQL <small>128 samples</small></figcaption>
+          <div class="factor">200.24<span>µs</span></div>
+          <h3>Read 128 tickets</h3>
+          <p>The live query returns a text array of labels for each ticket.</p>
         </figure>
         <figure>
           <figcaption>MySQL <small>128 samples</small></figcaption>
-          <div class="factor">14.42<span>ms</span></div>
+          <div class="factor">20.54<span>ms</span></div>
           <h3>Insert 31 products</h3>
           <p>The live test batches four rows per statement. The default is one.</p>
         </figure>
 <!-- highlights:end -->
       </div>
-      <div class="bench-heading" id="shared">
-        <h3>Same workload, three dialects</h3>
-        <div class="filters" role="group" aria-label="Filter by database engine" hidden>
-          <button aria-pressed="true">All</button>
-          <button aria-pressed="false">SQLite</button>
-          <button aria-pressed="false">PostgreSQL</button>
-          <button aria-pressed="false">MySQL</button>
-        </div>
-      </div>
-      <p>
-        Each cell shows the median time for one compiler command or one generated query call.
-      </p>
-<!-- measurements:start -->
-      <details open>
-        <summary>1,000 tables · 1,000 lookups <small>40 samples per engine</small></summary>
-        <table class="shared" aria-label="1,000 tables · 1,000 lookups">
-          <thead>
-            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Compile 1,000 lookups</th>
-              <td data-label="SQLite">424.39 ms</td>
-              <td data-label="PostgreSQL">6.53 ms</td>
-              <td data-label="MySQL">6.60 ms</td>
-            </tr>
-            <tr>
-              <th scope="row">Generate 1,000 lookups</th>
-              <td data-label="SQLite">425.78 ms</td>
-              <td data-label="PostgreSQL">9.03 ms</td>
-              <td data-label="MySQL">9.20 ms</td>
-            </tr>
-            <tr>
-              <th scope="row">Diff 1,000 lookups</th>
-              <td data-label="SQLite">424.86 ms</td>
-              <td data-label="PostgreSQL">9.03 ms</td>
-              <td data-label="MySQL">9.03 ms</td>
-            </tr>
-          </tbody>
-        </table>
-      </details>
-      <details>
-        <summary>1 table · 600 queries <small>40 samples per engine</small></summary>
-        <table class="shared" aria-label="1 table · 600 queries">
-          <thead>
-            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Compile 600 queries</th>
-              <td data-label="SQLite">6.41 ms</td>
-              <td data-label="PostgreSQL">4.65 ms</td>
-              <td data-label="MySQL">4.52 ms</td>
-            </tr>
-            <tr>
-              <th scope="row">Generate 600 queries</th>
-              <td data-label="SQLite">7.13 ms</td>
-              <td data-label="PostgreSQL">5.59 ms</td>
-              <td data-label="MySQL">5.60 ms</td>
-            </tr>
-            <tr>
-              <th scope="row">Diff 600 queries</th>
-              <td data-label="SQLite">7.29 ms</td>
-              <td data-label="PostgreSQL">5.51 ms</td>
-              <td data-label="MySQL">5.62 ms</td>
-            </tr>
-          </tbody>
-        </table>
-      </details>
-      <details>
-        <summary>Query checks · 1,024 authors <small>64 samples per engine</small></summary>
-        <table class="shared" aria-label="Query checks · 1,024 authors">
-          <thead>
-            <tr><th>Workload</th><th>SQLite</th><th>PostgreSQL</th><th>MySQL</th></tr>
-          </thead>
-          <tbody>
-            <tr>
-              <th scope="row">Look up one name</th>
-              <td data-label="SQLite">3.06 µs</td>
-              <td data-label="PostgreSQL">111.27 µs</td>
-              <td data-label="MySQL">187.87 µs</td>
-            </tr>
-            <tr>
-              <th scope="row">Page through 32 names</th>
-              <td data-label="SQLite">17.78 µs</td>
-              <td data-label="PostgreSQL">142.80 µs</td>
-              <td data-label="MySQL">225.48 µs</td>
-            </tr>
-            <tr>
-              <th scope="row">Scan 1,024 names</th>
-              <td data-label="SQLite">112.89 µs</td>
-              <td data-label="PostgreSQL">420.71 µs</td>
-              <td data-label="MySQL">1.29 ms</td>
-            </tr>
-            <tr>
-              <th scope="row">Update one author</th>
-              <td data-label="SQLite">7.22 µs</td>
-              <td data-label="PostgreSQL">99.02 µs</td>
-              <td data-label="MySQL">156.28 µs</td>
-            </tr>
-            <tr>
-              <th scope="row">Insert one author</th>
-              <td data-label="SQLite">5.29 µs</td>
-              <td data-label="PostgreSQL">86.56 µs</td>
-              <td data-label="MySQL">152.19 µs</td>
-            </tr>
-            <tr>
-              <th scope="row">Insert 32 authors</th>
-              <td data-label="SQLite">79.18 µs</td>
-              <td data-label="PostgreSQL">233.80 µs</td>
-              <td data-label="MySQL">4.80 ms</td>
-            </tr>
-          </tbody>
-        </table>
-      </details>
-<!-- measurements:end -->
-      <p class="bench-note">
-        SQLite ran in memory. PostgreSQL and MySQL query times include local network time.
-      </p>
       <div class="bench-links">
         <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks#reproduce-all-engines">Reproduce the runs ↗</a>
         <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks/shared">Shared suite ↗</a>
         <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks/engines">Engine-specific queries ↗</a>
-        <a href="https://github.com/paurosello/bloodqlc/tree/main/benchmarks/compiler">Compiler projects ↗</a>
         <a href="https://github.com/paurosello/bloodqlc/raw/refs/heads/main/benchmarks/samples.zip">Raw samples ↓</a>
       </div>
     </section>
@@ -397,147 +277,147 @@
 <!-- crypt:start -->
           <tr data-storage="file">
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Read mail with four queries</th>
-            <td data-label="Crypt" style="--relative:1.0000">15.57 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5728">8.92 µs</td>
-            <td data-label="Speedup">1.75×</td>
+            <td data-label="Crypt" style="--relative:1.0000">13.87 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.4785">6.64 µs</td>
+            <td data-label="Speedup">2.09×</td>
           </tr>
           <tr data-storage="file">
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>List ordered mailboxes</th>
-            <td data-label="Crypt" style="--relative:1.0000">14.43 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.7912">11.42 µs</td>
-            <td data-label="Speedup">1.26×</td>
+            <td data-label="Crypt" style="--relative:1.0000">9.17 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.6896">6.32 µs</td>
+            <td data-label="Speedup">1.45×</td>
           </tr>
           <tr data-storage="file">
-            <th scope="row"><small>On disk · BloodQLC faster in 7/8 runs</small>Rename a label and commit</th>
-            <td data-label="Crypt" style="--relative:1.0000">68.94 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.8939">61.63 µs</td>
-            <td data-label="Speedup">1.12×</td>
+            <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Rename a label and commit</th>
+            <td data-label="Crypt" style="--relative:1.0000">21.88 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.6545">14.32 µs</td>
+            <td data-label="Speedup">1.53×</td>
           </tr>
           <tr data-storage="file">
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Create 32 labels, per label</th>
-            <td data-label="Crypt" style="--relative:1.0000">13.79 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3960">5.46 µs</td>
-            <td data-label="Speedup">2.53×</td>
+            <td data-label="Crypt" style="--relative:1.0000">12.49 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2535">3.17 µs</td>
+            <td data-label="Speedup">3.94×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Read the revision</th>
-            <td data-label="Crypt" style="--relative:1.0000">3.20 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5923">1.89 µs</td>
-            <td data-label="Speedup">1.69×</td>
+            <td data-label="Crypt" style="--relative:1.0000">3.00 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.4877">1.46 µs</td>
+            <td data-label="Speedup">2.05×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Check for an account</th>
-            <td data-label="Crypt" style="--relative:1.0000">3.05 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.6455">1.97 µs</td>
-            <td data-label="Speedup">1.55×</td>
+            <td data-label="Crypt" style="--relative:1.0000">2.84 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.5310">1.51 µs</td>
+            <td data-label="Speedup">1.88×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Look up an account address</th>
-            <td data-label="Crypt" style="--relative:1.0000">3.42 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5961">2.04 µs</td>
-            <td data-label="Speedup">1.68×</td>
+            <td data-label="Crypt" style="--relative:1.0000">3.09 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.5173">1.60 µs</td>
+            <td data-label="Speedup">1.93×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Check for a live thread</th>
-            <td data-label="Crypt" style="--relative:1.0000">4.21 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5769">2.43 µs</td>
-            <td data-label="Speedup">1.73×</td>
+            <td data-label="Crypt" style="--relative:1.0000">3.70 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.4643">1.72 µs</td>
+            <td data-label="Speedup">2.15×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Look up a message ID</th>
-            <td data-label="Crypt" style="--relative:1.0000">4.17 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5872">2.45 µs</td>
-            <td data-label="Speedup">1.70×</td>
+            <td data-label="Crypt" style="--relative:1.0000">3.49 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.4966">1.73 µs</td>
+            <td data-label="Speedup">2.01×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Read a custom label name</th>
-            <td data-label="Crypt" style="--relative:1.0000">4.48 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.5460">2.44 µs</td>
-            <td data-label="Speedup">1.83×</td>
+            <td data-label="Crypt" style="--relative:1.0000">3.90 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.4453">1.74 µs</td>
+            <td data-label="Speedup">2.25×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Increment and read the revision</th>
-            <td data-label="Crypt" style="--relative:1.0000">51.78 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.8990">46.55 µs</td>
-            <td data-label="Speedup">1.11×</td>
+            <td data-label="Crypt" style="--relative:1.0000">11.60 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.6824">7.91 µs</td>
+            <td data-label="Speedup">1.47×</td>
           </tr>
           <tr data-storage="file" data-extra>
             <th scope="row"><small>On disk · BloodQLC faster in 8/8 runs</small>Allocate the next label number</th>
-            <td data-label="Crypt" style="--relative:1.0000">53.76 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.8919">47.94 µs</td>
-            <td data-label="Speedup">1.12×</td>
+            <td data-label="Crypt" style="--relative:1.0000">12.85 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.6288">8.08 µs</td>
+            <td data-label="Speedup">1.59×</td>
           </tr>
           <tr data-storage="memory">
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Read mail with four queries</th>
-            <td data-label="Crypt" style="--relative:1.0000">7.21 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.2943">2.12 µs</td>
-            <td data-label="Speedup">3.40×</td>
+            <td data-label="Crypt" style="--relative:1.0000">8.27 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2265">1.87 µs</td>
+            <td data-label="Speedup">4.41×</td>
           </tr>
           <tr data-storage="memory">
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>List ordered mailboxes</th>
-            <td data-label="Crypt" style="--relative:1.0000">11.66 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.7885">9.20 µs</td>
-            <td data-label="Speedup">1.27×</td>
+            <td data-label="Crypt" style="--relative:1.0000">7.70 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.6580">5.07 µs</td>
+            <td data-label="Speedup">1.52×</td>
           </tr>
           <tr data-storage="memory">
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Rename a label and commit</th>
-            <td data-label="Crypt" style="--relative:1.0000">9.96 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.4288">4.27 µs</td>
-            <td data-label="Speedup">2.33×</td>
+            <td data-label="Crypt" style="--relative:1.0000">11.32 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.3735">4.23 µs</td>
+            <td data-label="Speedup">2.68×</td>
           </tr>
           <tr data-storage="memory">
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Create 32 labels, per label</th>
-            <td data-label="Crypt" style="--relative:1.0000">10.22 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.2862">2.93 µs</td>
-            <td data-label="Speedup">3.49×</td>
+            <td data-label="Crypt" style="--relative:1.0000">12.02 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2227">2.68 µs</td>
+            <td data-label="Speedup">4.49×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Read the revision</th>
-            <td data-label="Crypt" style="--relative:1.0000">1.35 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.2751">0.37 µs</td>
-            <td data-label="Speedup">3.63×</td>
+            <td data-label="Crypt" style="--relative:1.0000">1.66 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.1861">0.31 µs</td>
+            <td data-label="Speedup">5.37×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Check for an account</th>
-            <td data-label="Crypt" style="--relative:1.0000">1.22 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3407">0.42 µs</td>
-            <td data-label="Speedup">2.94×</td>
+            <td data-label="Crypt" style="--relative:1.0000">1.55 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2361">0.37 µs</td>
+            <td data-label="Speedup">4.24×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Look up an account address</th>
-            <td data-label="Crypt" style="--relative:1.0000">1.50 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3203">0.48 µs</td>
-            <td data-label="Speedup">3.12×</td>
+            <td data-label="Crypt" style="--relative:1.0000">1.77 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2397">0.42 µs</td>
+            <td data-label="Speedup">4.17×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Check for a live thread</th>
-            <td data-label="Crypt" style="--relative:1.0000">1.99 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3020">0.60 µs</td>
-            <td data-label="Speedup">3.31×</td>
+            <td data-label="Crypt" style="--relative:1.0000">2.37 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2194">0.52 µs</td>
+            <td data-label="Speedup">4.56×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Look up a message ID</th>
-            <td data-label="Crypt" style="--relative:1.0000">1.97 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3082">0.61 µs</td>
-            <td data-label="Speedup">3.24×</td>
+            <td data-label="Crypt" style="--relative:1.0000">2.16 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2428">0.53 µs</td>
+            <td data-label="Speedup">4.12×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Read a custom label name</th>
-            <td data-label="Crypt" style="--relative:1.0000">2.21 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.2520">0.56 µs</td>
-            <td data-label="Speedup">3.97×</td>
+            <td data-label="Crypt" style="--relative:1.0000">2.58 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2068">0.53 µs</td>
+            <td data-label="Speedup">4.83×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Increment and read the revision</th>
-            <td data-label="Crypt" style="--relative:1.0000">3.48 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.3405">1.18 µs</td>
-            <td data-label="Speedup">2.94×</td>
+            <td data-label="Crypt" style="--relative:1.0000">4.21 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2811">1.18 µs</td>
+            <td data-label="Speedup">3.56×</td>
           </tr>
           <tr data-storage="memory" data-extra>
             <th scope="row"><small>In memory · BloodQLC faster in 48/48 runs</small>Allocate the next label number</th>
-            <td data-label="Crypt" style="--relative:1.0000">4.31 µs</td>
-            <td data-label="BloodQLC" style="--relative:0.2995">1.29 µs</td>
-            <td data-label="Speedup">3.34×</td>
+            <td data-label="Crypt" style="--relative:1.0000">5.22 µs</td>
+            <td data-label="BloodQLC" style="--relative:0.2598">1.36 µs</td>
+            <td data-label="Speedup">3.85×</td>
           </tr>
 <!-- crypt:end -->
         </tbody>

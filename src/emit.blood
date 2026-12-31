@@ -25,9 +25,9 @@ priv fn literal(s: str) -> str {
     "r$hashes\"$s\"$hashes"
 }
 
-/// Blood 0.0.24 expands derived Eq to a nested expression. Very wide
-/// records exceed the expansion and expression-depth budgets. Keep the
-/// same traits with flat statements and early exits for unequal fields.
+/// Deriving Eq for very wide records can exceed the compiler's expansion
+/// and expression-depth budgets. Keep the same traits with flat statements
+/// and early exits for unequal fields.
 priv fn wide_traits(mut out: str, name: str, fields: Vec<str>) {
     out.push("\nimpl std.Eq for $name {\n    fn eq(a: $name, b: $name) -> bool {\n")
     for key in fields {

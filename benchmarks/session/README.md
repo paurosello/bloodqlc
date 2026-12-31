@@ -1,18 +1,18 @@
 # SQLite session benchmark
 
-10 fresh release processes, 4580 timed batches, 17582080 calls. [Method, paths and reproduction](../README.md)
+10 fresh release processes, 4580 timed batches, 17876992 calls. [Method, paths and reproduction](../README.md)
 
 ## Median microseconds per call
 
 | Workload | Inline SQL | Typed stmt | Manual SQL | Portable | Native stmt | Session |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 2.78 | 2.75 | 2.75 | 2.70 | 0.12 | 0.11 |
-| Lookup | 3.03 | 2.95 | 2.89 | 2.85 | 0.20 | 0.15 |
-| Page32 | 14.01 | 13.81 | 13.81 | 13.57 | 8.73 | 2.60 |
-| Page32 (SQL LIMIT) | 14.01 | 13.81 | 13.81 | 13.57 | 8.73 | 11.98 |
-| Scan1024 | 228.30 | 234.74 | 226.53 | 208.61 | 146.49 | 67.05 |
-| Update | 2.50 | 2.40 | 2.39 | 2.38 | 0.44 | 0.45 |
-| Insert | 4.81 | 4.64 | 4.56 | 4.56 | 2.12 | 2.23 |
+| Scalar | 2.09 | 2.00 | 2.01 | 2.03 | 0.07 | 0.10 |
+| Lookup | 2.24 | 2.14 | 2.10 | 2.13 | 0.10 | 0.13 |
+| Page32 | 9.54 | 9.44 | 9.38 | 9.68 | 6.25 | 2.19 |
+| Page32 (SQL LIMIT) | 9.54 | 9.44 | 9.38 | 9.68 | 6.25 | 8.40 |
+| Scan1024 | 183.24 | 181.57 | 180.34 | 183.34 | 137.12 | 50.09 |
+| Update | 1.92 | 1.81 | 1.81 | 1.84 | 0.38 | 0.44 |
+| Insert | 3.79 | 3.69 | 3.63 | 3.65 | 1.90 | 2.09 |
 
 All paths execute identical SQL except the session in Page32. It stops the ordered primary-key cursor after 32 rows. Page32 (SQL LIMIT) repeats that comparison with the original statement and the same controls.
 
@@ -20,13 +20,13 @@ All paths execute identical SQL except the session in Page32. It stops the order
 
 | Workload | vs inline | vs typed | vs manual | vs portable | vs native | Gain vs inline | Run medians vs inline | ≥2× vs inline |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Scalar | 25.01× | 24.66× | 24.56× | 24.22× | 1.07× | +2401.22% | 24.77× to 25.45× | 120/120 |
-| Lookup | 19.71× | 19.17× | 18.85× | 18.62× | 1.33× | +1871.27% | 19.15× to 20.40× | 120/120 |
-| Page32 | 5.38× | 5.30× | 5.30× | 5.20× | 3.36× | +438.39% | 5.36× to 5.43× | 140/140 |
-| Page32 (SQL LIMIT) | 1.17× | 1.15× | 1.15× | 1.13× | 0.73× | +17.04% | 1.16× to 1.18× | 0/140 |
-| Scan1024 | 3.35× | 3.42× | 3.33× | 3.06× | 2.15× | +234.95% | 3.27× to 3.45× | 120/120 |
-| Update | 5.51× | 5.30× | 5.28× | 5.26× | 0.98× | +451.12% | 5.47× to 5.61× | 120/120 |
-| Insert | 2.16× | 2.08× | 2.04× | 2.04× | 0.95× | +115.78% | 2.13× to 2.18× | 120/120 |
+| Scalar | 20.93× | 20.08× | 20.18× | 20.29× | 0.73× | +1992.62% | 18.75× to 21.51× | 120/120 |
+| Lookup | 17.98× | 17.04× | 16.80× | 17.05× | 0.84× | +1697.62% | 15.77× to 18.41× | 120/120 |
+| Page32 | 4.37× | 4.33× | 4.29× | 4.42× | 2.86× | +336.58% | 4.27× to 4.42× | 140/140 |
+| Page32 (SQL LIMIT) | 1.14× | 1.12× | 1.12× | 1.15× | 0.74× | +13.52% | 1.05× to 1.16× | 0/140 |
+| Scan1024 | 3.66× | 3.63× | 3.60× | 3.66× | 2.72× | +266.13% | 3.53× to 3.80× | 120/120 |
+| Update | 4.39× | 4.14× | 4.15× | 4.19× | 0.86× | +339.31% | 4.29× to 4.49× | 120/120 |
+| Insert | 1.81× | 1.76× | 1.73× | 1.74× | 0.91× | +81.27% | 1.67× to 1.86× | 3/120 |
 
 Each multiple is the median of paired control time divided by session time before rounding. 2× means twice the throughput, or 50% less elapsed time per call. The last column counts individual paired batches reaching that threshold. The range uses each process's median.
 
@@ -36,10 +36,10 @@ Each multiple is the median of paired control time divided by session time befor
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | Scalar | 7.00 | 3.00 | 3.00 | 3.00 | 0.00 | 0.00 |
 | Lookup | 12.25 | 8.25 | 6.25 | 5.50 | 2.50 | 0.75 |
-| Page32 | 172.32 | 168.32 | 166.32 | 142.32 | 105.32 | 29.07 |
-| Page32 (SQL LIMIT) | 172.32 | 168.32 | 166.32 | 142.32 | 105.32 | 105.32 |
-| Scan1024 | 4370.00 | 4368.00 | 4366.00 | 3598.00 | 2564.00 | 779.00 |
-| Update | 6.01 | 2.01 | 2.01 | 2.01 | 1.01 | 1.01 |
-| Insert | 41.00 | 37.00 | 35.00 | 33.00 | 28.00 | 28.00 |
+| Page32 | 163.32 | 159.32 | 157.32 | 133.32 | 96.32 | 29.07 |
+| Page32 (SQL LIMIT) | 163.32 | 159.32 | 157.32 | 133.32 | 96.32 | 96.32 |
+| Scan1024 | 4370.00 | 4368.00 | 4366.00 | 3598.00 | 2564.00 | 774.00 |
+| Update | 6.02 | 2.02 | 2.02 | 2.02 | 1.02 | 0.02 |
+| Insert | 41.00 | 37.00 | 35.00 | 33.00 | 28.00 | 26.00 |
 
 All runs include parameter binding, SQL execution, decoding into owned results, and consuming those results. Statement preparation, warmup, transaction setup and rollback are outside these timings. The in-memory, single-connection session bypasses the portable adapter's pool. No path caches result rows.

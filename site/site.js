@@ -56,19 +56,6 @@ document.querySelectorAll('[data-copy]').forEach((button) => {
     setTimeout(() => (button.textContent = 'Copy'), 2000)
   }
 })
-const filters = document.querySelector('#benchmarks .filters')
-const engines = filters.querySelectorAll('button')
-engines.forEach((button, index) => {
-  button.onclick = () => {
-    engines.forEach((item) => item.setAttribute('aria-pressed', item === button))
-    document.querySelectorAll('#benchmarks .shared tr').forEach((row) => {
-      for (const cell of row.cells) {
-        cell.hidden = index !== 0 && cell.cellIndex !== 0 && cell.cellIndex !== index
-      }
-    })
-  }
-})
-filters.hidden = false
 
 const storage = document.querySelector('#crypt .filters')
 const more = document.querySelector('#crypt-more')

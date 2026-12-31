@@ -4,6 +4,8 @@
 
 ## Crypt with BloodQLC
 
+We measured eight file-backed processes and 48 in-memory processes with Blood 0.0.28, the [locked packages](package.lock) and system SQLite 3.46.1 on Linux x86-64.
+
 We ran [Crypt's original helpers](https://github.com/anomalyco/crypt/tree/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/post) and both BloodQLC paths in the [same release executable](runner/src/crypt.blood). All three use Crypt's own system SQLite wrapper and identical synthetic fixtures on separate connections. Crypt prepares and finalizes each statement per call. The [generated session](sqlc.yaml) uses `crypt_sqlite: true` to reuse prepared statements. The portable API runs through a [benchmark adapter](runner/src/crypt_adapter.blood) with a statement cache.
 
 The [fixture](runner/src/crypt_fixture.blood) has eight accounts, 128 mailboxes and 1,024 messages. The mail read combines revision, account address, thread existence and message ID queries. Editing a label includes the commit. Creating labels allocates a number, inserts a mailbox and updates the revision for each label. The table divides the full transaction by 32. The measurements exclude application startup, the UI and mail sync.
@@ -14,35 +16,35 @@ The [fixture](runner/src/crypt_fixture.blood) has eight accounts, 128 mailboxes 
 
 | Operation | Crypt µs | Session µs | Session speedup | Session wins | Portable µs | Portable speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Read mail with four queries | 15.57 | 8.92 | 1.75× | 8/8 | 9.50 | 1.64× |
-| List ordered mailboxes | 14.43 | 11.42 | 1.26× | 8/8 | 12.28 | 1.18× |
-| Rename a label and commit | 68.94 | 61.63 | 1.12× | 7/8 | 62.04 | 1.11× |
-| Create 32 labels, per label | 13.79 | 5.46 | 2.53× | 8/8 | 6.11 | 2.26× |
-| Read the revision | 3.20 | 1.89 | 1.69× | 8/8 | 2.01 | 1.59× |
-| Check for an account | 3.05 | 1.97 | 1.55× | 8/8 | 2.09 | 1.46× |
-| Look up an account address | 3.42 | 2.04 | 1.68× | 8/8 | 2.20 | 1.55× |
-| Check for a live thread | 4.21 | 2.43 | 1.73× | 8/8 | 2.60 | 1.62× |
-| Look up a message ID | 4.17 | 2.45 | 1.70× | 8/8 | 2.64 | 1.58× |
-| Read a custom label name | 4.48 | 2.44 | 1.83× | 8/8 | 2.63 | 1.70× |
-| Increment and read the revision | 51.78 | 46.55 | 1.11× | 8/8 | 45.78 | 1.13× |
-| Allocate the next label number | 53.76 | 47.94 | 1.12× | 8/8 | 48.35 | 1.11× |
+| Read mail with four queries | 13.87 | 6.64 | 2.09× | 8/8 | 7.24 | 1.91× |
+| List ordered mailboxes | 9.17 | 6.32 | 1.45× | 8/8 | 7.01 | 1.31× |
+| Rename a label and commit | 21.88 | 14.32 | 1.53× | 8/8 | 14.86 | 1.47× |
+| Create 32 labels, per label | 12.49 | 3.17 | 3.94× | 8/8 | 3.77 | 3.31× |
+| Read the revision | 3.00 | 1.46 | 2.05× | 8/8 | 1.61 | 1.87× |
+| Check for an account | 2.84 | 1.51 | 1.88× | 8/8 | 1.67 | 1.71× |
+| Look up an account address | 3.09 | 1.60 | 1.93× | 8/8 | 1.77 | 1.74× |
+| Check for a live thread | 3.70 | 1.72 | 2.15× | 8/8 | 1.89 | 1.96× |
+| Look up a message ID | 3.49 | 1.73 | 2.01× | 8/8 | 1.89 | 1.84× |
+| Read a custom label name | 3.90 | 1.74 | 2.25× | 8/8 | 1.90 | 2.05× |
+| Increment and read the revision | 11.60 | 7.91 | 1.47× | 8/8 | 8.10 | 1.43× |
+| Allocate the next label number | 12.85 | 8.08 | 1.59× | 8/8 | 8.31 | 1.55× |
 
 ### In memory
 
 | Operation | Crypt µs | Session µs | Session speedup | Session wins | Portable µs | Portable speedup |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Read mail with four queries | 7.21 | 2.12 | 3.40× | 48/48 | 2.69 | 2.68× |
-| List ordered mailboxes | 11.66 | 9.20 | 1.27× | 48/48 | 10.10 | 1.15× |
-| Rename a label and commit | 9.96 | 4.27 | 2.33× | 48/48 | 4.79 | 2.08× |
-| Create 32 labels, per label | 10.22 | 2.93 | 3.49× | 48/48 | 3.44 | 2.97× |
-| Read the revision | 1.35 | 0.37 | 3.63× | 48/48 | 0.48 | 2.81× |
-| Check for an account | 1.22 | 0.42 | 2.94× | 48/48 | 0.53 | 2.28× |
-| Look up an account address | 1.50 | 0.48 | 3.12× | 48/48 | 0.60 | 2.48× |
-| Check for a live thread | 1.99 | 0.60 | 3.31× | 48/48 | 0.76 | 2.62× |
-| Look up a message ID | 1.97 | 0.61 | 3.24× | 48/48 | 0.77 | 2.57× |
-| Read a custom label name | 2.21 | 0.56 | 3.97× | 48/48 | 0.72 | 3.06× |
-| Increment and read the revision | 3.48 | 1.18 | 2.94× | 48/48 | 1.39 | 2.49× |
-| Allocate the next label number | 4.31 | 1.29 | 3.34× | 48/48 | 1.52 | 2.83× |
+| Read mail with four queries | 8.27 | 1.87 | 4.41× | 48/48 | 2.48 | 3.33× |
+| List ordered mailboxes | 7.70 | 5.07 | 1.52× | 48/48 | 5.67 | 1.36× |
+| Rename a label and commit | 11.32 | 4.23 | 2.68× | 48/48 | 4.72 | 2.40× |
+| Create 32 labels, per label | 12.02 | 2.68 | 4.49× | 48/48 | 3.25 | 3.70× |
+| Read the revision | 1.66 | 0.31 | 5.37× | 48/48 | 0.44 | 3.79× |
+| Check for an account | 1.55 | 0.37 | 4.24× | 48/48 | 0.50 | 3.12× |
+| Look up an account address | 1.77 | 0.42 | 4.17× | 48/48 | 0.58 | 3.07× |
+| Check for a live thread | 2.37 | 0.52 | 4.56× | 48/48 | 0.69 | 3.46× |
+| Look up a message ID | 2.16 | 0.53 | 4.12× | 48/48 | 0.68 | 3.17× |
+| Read a custom label name | 2.58 | 0.53 | 4.83× | 48/48 | 0.67 | 3.82× |
+| Increment and read the revision | 4.21 | 1.18 | 3.56× | 48/48 | 1.39 | 3.03× |
+| Allocate the next label number | 5.22 | 1.36 | 3.85× | 48/48 | 1.60 | 3.26× |
 
 <!-- crypt:end -->
 
@@ -117,9 +119,9 @@ TodoBackend starts with 128 items, 42 completed, non-ASCII titles and repeated s
 - `Dashboard` runs the [HTMX list and count](https://github.com/anomalyco/blood/blob/489df473eee788008757acdb948ff38885c13e85/bench/everyday/todobackend/main.blood#L869-L883) and cycles through all three filters. `Toggle` follows the [get, update and count](https://github.com/anomalyco/blood/blob/489df473eee788008757acdb948ff38885c13e85/bench/everyday/todobackend/main.blood#L946-L959) sequence. Two full passes per round restore all flags.
 - `Lifecycle` composes create with `RETURNING`, get, patch, get and delete. Each write commits independently.
 
-## Measurement and validation
+## Archived measurement and validation
 
-The runs used macOS 26.6.2 arm64, Blood 0.0.24, [locked Blood packages](package.lock) and system SQLite 3.51.0. Every path owns a fresh database. File runs use real temporary database files. We requested WAL with `synchronous=FULL` for Crypt, following [its connection setup](https://github.com/anomalyco/crypt/blob/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/sqlite/db.blood#L125-L148), and WAL with `synchronous=NORMAL` for TodoBackend, following [the Blood adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/layer.blood#L95-L107). The direct session receives the matching pragmas before timing. These are single-client measurements. Filesystem caches, sync implementations and checkpoint timing can affect write latency.
+The archived runs used macOS 26.6.2 arm64, Blood 0.0.24 and system SQLite 3.51.0. Every path owns a fresh database. File runs use real temporary database files. We requested WAL with `synchronous=FULL` for Crypt, following [its connection setup](https://github.com/anomalyco/crypt/blob/23dbe0596fe6c0a4ee3372f19ba76a320d3a4053/libs/sqlite/db.blood#L125-L148), and WAL with `synchronous=NORMAL` for TodoBackend, following [the Blood adapter](https://github.com/anomalyco/blood/blob/v0.0.24/pkg/sql/sqlite/layer.blood#L95-L107). The direct session receives the matching pragmas before timing. These are single-client measurements. Filesystem caches, sync implementations and checkpoint timing can affect write latency.
 
 The [runner](runner/src/main.blood) verifies full values, order, missing rows, updates and rollback behavior. It then warms each case and [rotates through all six orders](runner/src/routes.blood) of upstream, session and portable in every process. Alternate processes reverse project and workload order. Each timed loop includes binding, database work, conversion, application values and identical checksum consumption. The CSV records each elapsed interval, Blood heap allocation count, iteration count and three checksums. Native SQLite allocations are outside the Blood counters.
 

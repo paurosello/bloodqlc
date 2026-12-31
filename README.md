@@ -95,7 +95,7 @@ VALUES (sqlc.arg(name), sqlc.narg(bio))
 RETURNING *;
 ```
 
-## Upgrade from Blood 0.0.24
+## Upgrade to Blood 0.0.28
 
 1. Rebuild the CLI with Blood 0.0.28. In each consuming package, give `bsqlite` and `sql.sqlite` the capabilities `[.Clock, .Fs, .Random, .Stdio]` wherever you use them. Include `std.sys.Random` alongside `std.sys.Fs` and `std.sys.Clock` when opening Blood SQLite connections. This enables SQL `random()` and `randomblob()`.
 2. **Before regenerating**, if you call `db.get_author(id)` through `sql.Db`, set `emit_portable: true` under `gen.blood` to keep those functions alongside the SQLite session. The library equivalent is `Options { portable: true }`. For portable functions alone, set `emit_sqlite_session: false` and omit the direct `bsqlite` dependency.
@@ -437,12 +437,12 @@ This is a local port with a supported SQL subset. The analyzer covers common DDL
 
 ## Benchmarks
 
-[![Median times for a SQLite page read, PostgreSQL code generation and a batched MySQL insert](site/benchmarks.svg)](https://paurosello.github.io/bloodqlc/#benchmarks)
+[![Median times for a SQLite page read, a PostgreSQL ticket query and a batched MySQL insert](site/benchmarks.svg)](https://paurosello.github.io/bloodqlc/#benchmarks)
 
-We used Blood 0.0.24 release builds on Apple silicon. Compare fresh runs on Blood 0.0.28 separately. To check the published numbers without rerunning the workloads, run `sh benchmarks/verify.sh`.
+We used Blood 0.0.28 release builds on Linux x86-64. To check the published numbers without rerunning the workloads, run `sh benchmarks/verify.sh`.
 
 - The [SQLite session](benchmarks/engines/README.md#direct-sqlite-sessions) stops the ordered scan when it reaches the row limit.
-- For [PostgreSQL code generation](benchmarks/shared/README.md#compiler-commands), the compiler indexes table and column names across 1,000 tables.
+- The [live PostgreSQL query](benchmarks/engines/README.md#end-to-end-with-postgresql-17-and-mysql-84) returns a text array of labels for each ticket.
 - The [live MySQL insert](benchmarks/engines/README.md#end-to-end-with-postgresql-17-and-mysql-84) opts into four rows per statement. The default is one.
 
 <details>
@@ -452,50 +452,15 @@ We used Blood 0.0.24 release builds on Apple silicon. Compare fresh runs on Bloo
 
 | Engine | Workload | Median | Samples |
 | --- | --- | ---: | ---: |
-| SQLite | Read 257 integer pairs | 3.13 µs | 24 |
-| PostgreSQL | Generate 1,000 lookups | 9.03 ms | 40 |
-| MySQL | Insert 31 products | 14.42 ms | 128 |
+| SQLite | Read 257 integer pairs | 3.40 µs | 24 |
+| PostgreSQL | Read 128 tickets | 200.24 µs | 128 |
+| MySQL | Insert 31 products | 20.54 ms | 128 |
 
 <!-- highlights:end -->
 
 </details>
 
-### Same workload, three dialects
-
-We tested two projects on all three dialects. One has a lookup on each of 1,000 tables. The other repeats [six queries](benchmarks/shared/queries.sql) 100 times against one table. The runtime checks use 1,024 authors and the portable API.
-
-Each cell shows the median time per compiler command or query call. [Filter the results by engine](https://paurosello.github.io/bloodqlc/#shared).
-
-<!-- measurements:start -->
-
-| 1,000 tables · 40 samples | SQLite | PostgreSQL | MySQL |
-| --- | ---: | ---: | ---: |
-| Compile 1,000 lookups | 424.39 ms | 6.53 ms | 6.60 ms |
-| Generate 1,000 lookups | 425.78 ms | 9.03 ms | 9.20 ms |
-| Diff 1,000 lookups | 424.86 ms | 9.03 ms | 9.03 ms |
-
-| 1 table · 40 samples | SQLite | PostgreSQL | MySQL |
-| --- | ---: | ---: | ---: |
-| Compile 600 queries | 6.41 ms | 4.65 ms | 4.52 ms |
-| Generate 600 queries | 7.13 ms | 5.59 ms | 5.60 ms |
-| Diff 600 queries | 7.29 ms | 5.51 ms | 5.62 ms |
-
-| Query checks · 64 samples | SQLite | PostgreSQL | MySQL |
-| --- | ---: | ---: | ---: |
-| Look up one name | 3.06 µs | 111.27 µs | 187.87 µs |
-| Page through 32 names | 17.78 µs | 142.80 µs | 225.48 µs |
-| Scan 1,024 names | 112.89 µs | 420.71 µs | 1.29 ms |
-| Update one author | 7.22 µs | 99.02 µs | 156.28 µs |
-| Insert one author | 5.29 µs | 86.56 µs | 152.19 µs |
-| Insert 32 authors | 79.18 µs | 233.80 µs | 4.80 ms |
-
-<!-- measurements:end -->
-
-SQLite runs in memory. PostgreSQL and MySQL include local network and server time. Timings exclude transaction setup and rollback.
-
-Run `sh benchmarks/reproduce.sh --full --live` with the [local Docker images](benchmarks/README.md#reproduce-all-engines) to repeat the shared suite. Without flags, the script checks the compiler on all three dialects and runs the SQLite queries. See the [method and results](benchmarks/shared/README.md) or [verify the samples offline](benchmarks/README.md#verify-the-published-numbers-offline).
-
-The [engine-specific benchmarks](benchmarks/engines/README.md) separately cover direct SQLite sessions, PostgreSQL arrays, MySQL list binding and grouped inserts. The [compiler stress tests](benchmarks/compiler/README.md) cover 14 additional projects.
+The [engine-specific benchmarks](benchmarks/engines/README.md) cover direct SQLite sessions, PostgreSQL arrays, MySQL list binding and grouped inserts. See [how to reproduce the runs](benchmarks/README.md#reproduce-all-engines).
 
 ## Crypt with BloodQLC
 
@@ -507,10 +472,10 @@ We ran [Crypt’s original mail-store helpers](https://github.com/anomalyco/cryp
 
 | Operation | On disk, µs | Speedup | In memory, µs | Speedup |
 | --- | ---: | ---: | ---: | ---: |
-| Read mail with four queries | 15.57 → 8.92 | 1.75× | 7.21 → 2.12 | 3.40× |
-| List ordered mailboxes | 14.43 → 11.42 | 1.26× | 11.66 → 9.20 | 1.27× |
-| Rename a label and commit | 68.94 → 61.63 | 1.12× | 9.96 → 4.27 | 2.33× |
-| Create 32 labels, per label | 13.79 → 5.46 | 2.53× | 10.22 → 2.93 | 3.49× |
+| Read mail with four queries | 13.87 → 6.64 | 2.09× | 8.27 → 1.87 | 4.41× |
+| List ordered mailboxes | 9.17 → 6.32 | 1.45× | 7.70 → 5.07 | 1.52× |
+| Rename a label and commit | 21.88 → 14.32 | 1.53× | 11.32 → 4.23 | 2.68× |
+| Create 32 labels, per label | 12.49 → 3.17 | 3.94× | 12.02 → 2.68 | 4.49× |
 
 <!-- crypt:end -->
 
