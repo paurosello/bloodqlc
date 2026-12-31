@@ -117,15 +117,16 @@
         </div>
       </div>
     </section>
-    <section class="demo">
+    <section class="demo" id="examples">
       <h2>SQL to Blood</h2>
-      <div class="choices" aria-label="Example query">
-        <button aria-pressed="true">GetAuthor</button>
-        <button aria-pressed="false">ListAuthors</button>
-        <button aria-pressed="false">DeleteAuthor</button>
+      <div class="choices" role="group" aria-label="Example query">
+        <button aria-pressed="true" aria-controls="lookup">GetAuthor</button>
+        <button aria-pressed="false" aria-controls="delete">DeleteAuthor</button>
+        <button aria-pressed="false" aria-controls="counts">BookCounts</button>
+        <button aria-pressed="false" aria-controls="ranked">RankedBooks</button>
       </div>
-      <p>Run <code>bloodqlc generate</code> to turn your schema and named queries into typed Blood models and functions.</p>
-      <div class="pair" aria-live="polite">
+      <div class="pair" id="lookup">
+        <p>Run <code>bloodqlc generate</code> to turn a lookup by ID into a function that returns one author.</p>
         <div>
           <small>query.sql</small>
           <pre id="query"><i>-- name: GetAuthor :one</i>
@@ -136,6 +137,85 @@
           <small>main.blood</small>
           <pre id="call"><b>let</b> author = queries.get_author(1)?
 <i>// author: Author</i></pre>
+        </div>
+      </div>
+      <div class="pair" id="delete" hidden>
+        <p>Delete an author by ID. The <code>:exec</code> call returns no rows.</p>
+        <div>
+          <small>query.sql</small>
+          <pre><i>-- name: DeleteAuthor :exec</i>
+<b>DELETE FROM</b> authors
+<b>WHERE</b> id = ?;</pre>
+        </div>
+        <div>
+          <small>main.blood</small>
+          <pre>queries.delete_author(1)?</pre>
+        </div>
+      </div>
+      <div class="pair" id="counts" hidden>
+        <p>Count books per author. The left join keeps authors with no books, and <code>count(b.id)</code> gives them a zero.</p>
+        <div>
+          <small>query.sql</small>
+          <pre><i>-- name: BookCounts :many</i>
+<b>SELECT</b> a.name, count(b.id) <b>AS</b> books
+<b>FROM</b> authors a
+<b>LEFT JOIN</b> books b <b>ON</b> b.author_id = a.id
+<b>GROUP BY</b> a.id, a.name
+<b>ORDER BY</b> books <b>DESC</b>, a.name;</pre>
+        </div>
+        <div>
+          <small>queries.blood · generated</small>
+          <pre><b>pub struct</b> BookCountsRow {
+    <b>pub</b> name: str
+    <b>pub</b> books: i64
+}</pre>
+          <small>main.blood</small>
+          <pre><b>let</b> counts = queries.book_counts()?
+<i>// counts: Vec&lt;BookCountsRow&gt;</i></pre>
+        </div>
+      </div>
+      <div class="pair" id="ranked" hidden>
+        <p>For each author with at least three books, show the first two titles alphabetically. Both window functions run before the filter, so each row keeps the full book count.</p>
+        <div>
+          <small>query.sql</small>
+          <pre><i>-- name: RankedBooks :many</i>
+<b>WITH</b> ranked <b>AS</b> (
+  <b>SELECT</b> author_id, title,
+    count(*) <b>OVER</b> (
+      <b>PARTITION BY</b> author_id
+    ) <b>AS</b> total,
+    row_number() <b>OVER</b> (
+      <b>PARTITION BY</b> author_id
+      <b>ORDER BY</b> title, id
+    ) <b>AS</b> pos
+  <b>FROM</b> books
+)
+<b>SELECT</b> a.name, r.title, r.pos, r.total
+<b>FROM</b> ranked r
+<b>JOIN</b> authors a <b>ON</b> a.id = r.author_id
+<b>WHERE</b> r.total &gt;= @min_books
+  <b>AND</b> r.pos &lt;= @per_author
+<b>ORDER BY</b> a.name, a.id, r.pos;</pre>
+        </div>
+        <div>
+          <small>queries.blood · generated</small>
+          <pre><b>pub struct</b> RankedBooksParams {
+    <b>pub</b> min_books: i64
+    <b>pub</b> per_author: i64
+}
+
+<b>pub struct</b> RankedBooksRow {
+    <b>pub</b> name: str
+    <b>pub</b> title: str
+    <b>pub</b> pos: i64
+    <b>pub</b> total: i64
+}</pre>
+          <small>main.blood</small>
+          <pre><b>let</b> params = db.RankedBooksParams {
+    min_books: 3, per_author: 2,
+}
+<b>let</b> rows = queries.ranked_books(params)?
+<i>// rows: Vec&lt;RankedBooksRow&gt;</i></pre>
         </div>
       </div>
     </section>

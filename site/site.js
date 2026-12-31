@@ -24,29 +24,13 @@ issueButtons.forEach((button) => {
 issues.hidden = false
 fixButton.hidden = false
 
-const examples = [
-  ['GetAuthor :one', 'WHERE id = ?;', 'let author = queries.get_author(1)?', 'author: Author'],
-  [
-    'ListAuthors :many',
-    'ORDER BY name;',
-    'let authors = queries.list_authors()?',
-    'authors: Vec<Author>',
-  ],
-  ['DeleteAuthor :exec', 'WHERE id = ?;', 'queries.delete_author(1)?', 'No rows returned'],
-]
 const buttons = document.querySelectorAll('.choices button')
-buttons.forEach((button, index) => {
+buttons.forEach((button) => {
   button.onclick = () => {
-    buttons.forEach((item) => item.setAttribute('aria-pressed', item === button))
-    const [name, clause, call, result] = examples[index]
-    const sql = index === 2 ? '<b>DELETE</b>' : '<b>SELECT</b> *'
-    const query = document.querySelector('#query')
-    query.innerHTML = `<i>-- name: ${name}</i>
-${sql} <b>FROM</b> authors
-${clause.replace(/^(WHERE|ORDER BY)/, '<b>$1</b>')}`
-    const output = document.querySelector('#call')
-    output.innerHTML = call.replace(/^let/, '<b>let</b>') + '\n<i></i>'
-    output.querySelector('i').textContent = '// ' + result
+    buttons.forEach((item) => {
+      item.setAttribute('aria-pressed', item === button)
+      document.getElementById(item.getAttribute('aria-controls')).hidden = item !== button
+    })
   }
 })
 const film = document.querySelector('dialog')
